@@ -1,0 +1,650 @@
+import { createFileRoute } from '@tanstack/react-router';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Settings } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { parseBackup, serializeBackup } from '@/lib/lime-backup';
+import { LIME_FIXED_RATE, type DeviceState, type Task, type Wish } from '@/lib/lime-shared';
+import { fetchCurrencyRates, readCurrencyRateCache, saveCurrencyRateCache, type CurrencyRates } from '@/lib/currency-rates';
+import { currencies, currencyName, euroAmount, formatMoney, languageNames, languages, localeFor, translate, type Currency, type Language } from '@/lib/lime-i18n';
+import {
+  createFamily as createCloudFamily,
+  ensureAnonymousSession,
+  type FamilySnapshot,
+  joinFamily as joinCloudFamily,
+  leaveFamily,
+  loadFamilyState,
+  mergeSharedState,
+  saveFamilyState,
+  sharedState,
+  subscribeToFamily,
+  supabase,
+  syncConfigured,
+} from '@/lib/supabase-sync';
+import limeCSS from '../styles/lime.css?raw';
+
+export type State = DeviceState;
+const KEY = 'questapp-v2';
+const FAMILY_KEY = 'questapp-family-v1';
+const INVITE_KEY = 'questapp-invite-v1';
+const themes = ['lime', 'pink', 'ocean', 'mint', 'sunny', 'lavender'];
+export const defaultState = (): State => ({ role: 'user', tab: 0, rate: .25, balance: 0, tasks: [], wish: [], notes: [], unread: 0, language: 'en', currency: 'EUR' });
+export const fixedRate = LIME_FIXED_RATE;
+export const restoreState = (saved: Partial<State>): State => {
+  const savedRole = (saved as { role?: string }).role;
+  const role = savedRole === 'parent' ? 'provider' : savedRole === 'kid' ? 'user' : undefined;
+  return {
+    ...defaultState(),
+    ...saved,
+    ...(role ? { role } : {}),
+    rate: fixedRate,
+    language: languages.includes(saved.language as Language) ? saved.language : 'en',
+    currency: currencies.includes(saved.currency as Currency) ? saved.currency : 'EUR',
+  };
+};
+export const pointsCost = (price: number, rate: number) => Math.ceil(price / rate);
+export const pointsToEur = (points: number, rate: number) => points * rate;
+export const timerPoints = (milliseconds: number, pointsPerHour: number) => Math.floor(milliseconds / 3600000 * pointsPerHour);
+const parseLocalizedAmount = (value: string) => Number(value.trim().replace(/\s/g, '').replace(',', '.'));
+const hms = (seconds: number) => { const s = Math.max(0, Math.floor(seconds)); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(n => String(n).padStart(2, '0')).join(':'); };
+const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const guess = (url: string) => { try { const part = new URL(url).pathname.split('/').filter(Boolean).map(decodeURIComponent).sort((a, b) => b.length - a.length)[0] ?? ''; const name = part.replace(/\.[a-z]{2,5}$/i, '').replace(/[-_+]+/g, ' ').trim(); return name.length > 2 && !/^\d+$/.test(name) ? name.slice(0, 60) : host(url); } catch { return ''; } };
+
+export const Route = createFileRoute('/')({
+  component: Lime,
+});
+
+function Lime() {
+  const [s, setS] = useState<State>(defaultState);
+  const [loaded, setLoaded] = useState(false);
+  const [roleChosen, setRoleChosen] = useState(false);
+  const [open, setOpen] = useState<number | null>(null);
+  const [prod, setProd] = useState<number | null>(null);
+  const [draft, setDraft] = useState('');
+  const [wdraft, setWdraft] = useState('');
+  const [settings, setSettings] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [restorePending, setRestorePending] = useState<State | null>(null);
+  const [message, setMessage] = useState('');
+  const [now, setNow] = useState(0);
+  const [notification, setNotification] = useState<string>('unsupported');
+  const [currencyRates, setCurrencyRates] = useState<Partial<CurrencyRates>>(() => readCurrencyRateCache()?.rates ?? { EUR: 1 });
+  const [currencyRateDate, setCurrencyRateDate] = useState(() => readCurrencyRateCache()?.date ?? '');
+  const [currencyRateStatus, setCurrencyRateStatus] = useState<'loading' | 'live' | 'cached' | 'error'>(() => readCurrencyRateCache() ? 'cached' : 'loading');
+  const [ratesBusy, setRatesBusy] = useState(false);
+  const [syncFamilyId, setSyncFamilyId] = useState<string | null>(null);
+  const [syncCode, setSyncCode] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [confirmJoin, setConfirmJoin] = useState(false);
+  const [syncStatus, setSyncStatus] = useState(syncConfigured ? 'Not connected' : 'Not configured');
+  const [syncError, setSyncError] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncReady, setSyncReady] = useState(false);
+  const [syncConflict, setSyncConflict] = useState<FamilySnapshot | null>(null);
+  const gear = useRef<HTMLButtonElement>(null);
+  const settingsPage = useRef<HTMLElement>(null);
+  const tn = useRef<HTMLInputElement>(null), tp = useRef<HTMLInputElement>(null);
+  const wl = useRef<HTMLInputElement>(null), wn = useRef<HTMLInputElement>(null), wp = useRef<HTMLInputElement>(null);
+  const backupFile = useRef<HTMLInputElement>(null);
+  const syncChannel = useRef<ReturnType<typeof subscribeToFamily> | null>(null);
+  const skipSyncWrite = useRef(false);
+  const lastUploaded = useRef<string | null>(null);
+  const syncVersion = useRef<string | null>(null);
+  const syncConflictRef = useRef<FamilySnapshot | null>(null);
+  const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const timerNeedsResumeNotice = useRef(false);
+  const stateRef = useRef(s);
+  stateRef.current = s;
+  const language = s.language ?? 'en';
+  const currency = s.currency ?? 'EUR';
+  const t = (key: string, values: Record<string, string | number> = {}) => translate(language, key, values);
+  const money = (euros: number) => formatMoney(euros, currency, currencyRates, language);
+  const refreshCurrencyRates = async () => {
+    setRatesBusy(true);
+    setCurrencyRateStatus('loading');
+    try {
+      const latest = await fetchCurrencyRates();
+      setCurrencyRates(latest.rates);
+      setCurrencyRateDate(latest.date);
+      setCurrencyRateStatus('live');
+      saveCurrencyRateCache(latest);
+    } catch {
+      const cached = readCurrencyRateCache();
+      if (cached) {
+        setCurrencyRates(cached.rates);
+        setCurrencyRateDate(cached.date);
+        setCurrencyRateStatus('cached');
+      } else {
+        setCurrencyRates({ EUR: 1 });
+        setCurrencyRateStatus('error');
+      }
+    } finally {
+      setRatesBusy(false);
+    }
+  };
+  const reportSyncConflict = (snapshot: FamilySnapshot) => {
+    syncConflictRef.current = snapshot;
+    setSyncConflict(snapshot);
+    setSyncReady(false);
+    setSyncStatus('Sync conflict');
+    setSyncError('Both devices changed family data. Choose which version to keep.');
+  };
+  const receiveFamilySnapshot = (snapshot: FamilySnapshot) => {
+    const serialized = JSON.stringify(snapshot.state);
+    const localSerialized = JSON.stringify(sharedState(stateRef.current));
+    if (localSerialized !== lastUploaded.current && localSerialized !== serialized) {
+      reportSyncConflict(snapshot);
+      return;
+    }
+    syncVersion.current = snapshot.updatedAt;
+    lastUploaded.current = serialized;
+    if (localSerialized === serialized) return;
+    skipSyncWrite.current = true;
+    setS(current => mergeSharedState(current, snapshot.state));
+  };
+  const receiveFamilyStatus = (status: string) => {
+    if (!(syncConflictRef.current && status === 'Connected')) setSyncStatus(status);
+    if (status.includes('error') || status.includes('timed out')) {
+      setSyncError('Check your connection and Supabase setup.');
+    }
+  };
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<State>;
+        if (Array.isArray(saved.tasks) && Array.isArray(saved.wish) && Array.isArray(saved.notes)) {
+          const restored = restoreState(saved);
+          setS(restored);
+          setRoleChosen(['user', 'provider', 'parent', 'kid'].includes(String(saved.role)));
+          timerNeedsResumeNotice.current = restored.tasks.some(task => task.st === 'run');
+        }
+      }
+    } catch { /* A fresh device starts with role selection. */ }
+    setNow(Date.now()); setLoaded(true);
+    if ('Notification' in window) setNotification(Notification.permission);
+  }, []);
+  useEffect(() => { if (loaded && roleChosen) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { setMessage(t('Device storage is full. Changes may not be saved.')); } } }, [s, loaded, roleChosen]);
+  useEffect(() => {
+    if (!loaded || !roleChosen) return;
+    const savedFamilyId = localStorage.getItem(FAMILY_KEY);
+    setSyncCode(localStorage.getItem(INVITE_KEY) ?? '');
+    if (!syncConfigured) {
+      if (savedFamilyId) setSyncFamilyId(savedFamilyId);
+      setSyncReady(true);
+      setSyncStatus(savedFamilyId ? 'Supabase setup required to reconnect' : 'Not configured');
+      return;
+    }
+    if (!savedFamilyId) { setSyncReady(true); return; }
+    setSyncFamilyId(savedFamilyId);
+    let cancelled = false;
+    setSyncStatus('Connecting');
+    void (async () => {
+      try {
+        await ensureAnonymousSession();
+        const remote = await loadFamilyState(savedFamilyId);
+        if (cancelled) return;
+        const remoteSerialized = JSON.stringify(remote.state);
+        const localSerialized = JSON.stringify(sharedState(stateRef.current));
+        lastUploaded.current = remoteSerialized;
+        syncVersion.current = remote.updatedAt;
+        const hasLocalChanges = localSerialized !== remoteSerialized;
+        if (hasLocalChanges) {
+          reportSyncConflict(remote);
+        } else {
+          skipSyncWrite.current = true;
+          setS(current => mergeSharedState(current, remote.state));
+        }
+        syncChannel.current = subscribeToFamily(savedFamilyId, receiveFamilySnapshot, receiveFamilyStatus);
+        if (hasLocalChanges) {
+          setSyncStatus('Sync conflict');
+        } else {
+          setSyncStatus('Connected');
+          setSyncReady(true);
+        }
+      } catch (error) {
+        if (cancelled) return;
+        setSyncStatus('Sync unavailable');
+        setSyncError(error instanceof Error ? error.message : 'Could not load family data.');
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (syncChannel.current && supabase) {
+        void supabase.removeChannel(syncChannel.current);
+        syncChannel.current = null;
+      }
+    };
+  }, [loaded, roleChosen]);
+  useEffect(() => {
+    if (loaded && roleChosen && timerNeedsResumeNotice.current) {
+      timerNeedsResumeNotice.current = false;
+      setMessage(t('A timer kept running while Lime was closed.'));
+    }
+  }, [loaded, roleChosen]);
+  useEffect(() => {
+    if (!loaded || !syncReady || !syncFamilyId || !supabase || skipSyncWrite.current) {
+      if (skipSyncWrite.current) skipSyncWrite.current = false;
+      return;
+    }
+    const familyId = syncFamilyId;
+    const snapshot = sharedState(s);
+    const serialized = JSON.stringify(snapshot);
+    if (serialized === lastUploaded.current) return;
+    const timeout = window.setTimeout(() => {
+      writeQueue.current = writeQueue.current.then(async () => {
+        if (syncConflictRef.current || serialized === lastUploaded.current) return;
+        const version = syncVersion.current;
+        if (!version) throw new Error('Reconnect before syncing family changes.');
+        setSyncStatus('Syncing');
+        syncVersion.current = await saveFamilyState(familyId, snapshot, version);
+        lastUploaded.current = serialized;
+        setSyncStatus('Connected');
+        setSyncError('');
+      }).catch(async error => {
+        if (error instanceof Error && error.message.includes('changed on another device')) {
+          try {
+            reportSyncConflict(await loadFamilyState(familyId));
+          } catch (loadError) {
+            setSyncStatus('Sync unavailable');
+            setSyncError(loadError instanceof Error ? loadError.message : 'Could not load the latest family data.');
+          }
+        } else {
+          setSyncStatus('Sync unavailable');
+          setSyncError(error instanceof Error ? error.message : 'Could not save family data.');
+          setMessage(t('Saved on this device, but could not sync.'));
+        }
+      });
+    }, 350);
+    return () => clearTimeout(timeout);
+  }, [s, loaded, roleChosen, syncReady, syncFamilyId]);
+  useEffect(() => { if (!s.tasks.some(t => t.st === 'run')) return; const interval = window.setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(interval); }, [s.tasks]);
+  useEffect(() => { if (!message) return; const timeout = window.setTimeout(() => setMessage(''), 2600); return () => clearTimeout(timeout); }, [message]);
+  useEffect(() => { document.documentElement.lang = localeFor[language]; }, [language]);
+  useEffect(() => { void refreshCurrencyRates(); }, []);
+  useEffect(() => {
+    if (settings) settingsPage.current?.focus();
+    else gear.current?.focus();
+  }, [settings]);
+  const updateTask = (id: number, patch: Partial<Task>) => setS(prev => ({ ...prev, tasks: prev.tasks.map(t => t.id === id ? { ...t, ...patch } : t) }));
+  const tab = (index: number) => { setS(prev => ({ ...prev, tab: index, unread: prev.role === 'provider' && index === 2 ? 0 : prev.unread })); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setSettings(false); };
+  const addTask = () => {
+    const name = tn.current?.value.trim() ?? '', price = parseLocalizedAmount(tp.current?.value ?? ''), rate = currencyRates[currency];
+    if (!name || !(price > 0)) { setMessage(t('Enter a task and a price')); return; }
+    if (!rate) { setMessage(t('Currency rates unavailable. Connect to the internet to refresh them.')); return; }
+    const kind = s.tab === 0 ? 'q' : 't', pts = pointsCost(euroAmount(price, currency, currencyRates), s.rate);
+    setS(prev => ({ ...prev, tasks: [...prev.tasks, { id: Date.now(), name, pts, kind, st: kind === 'q' ? 'open' : 'idle', start: 0 }] }));
+    if (tn.current) tn.current.value = ''; if (tp.current) tp.current.value = '';
+  };
+  const addWish = () => {
+    const link = wl.current?.value.trim() ?? ''; let name = wn.current?.value.trim() ?? ''; const price = parseLocalizedAmount(wp.current?.value ?? ''), rate = currencyRates[currency]; let url = '';
+    if (link) { try { const u = new URL(/^https?:\/\//i.test(link) ? link : 'https://' + link); if (!/^https?:$/.test(u.protocol)) throw new Error(); url = u.href; } catch { setMessage(t('That link doesn’t look right')); return; } }
+    if (!name && url) name = guess(url);
+    if (!name || !(price > 0)) { setMessage(t('Add a link or name, and the price')); return; }
+    if (!rate) { setMessage(t('Currency rates unavailable. Connect to the internet to refresh them.')); return; }
+    setS(prev => ({ ...prev, wish: [...prev.wish, { id: Date.now(), name, url, img: wdraft, eur: euroAmount(price, currency, currencyRates), bought: false }] })); setWdraft('');
+    for (const ref of [wl, wn, wp]) if (ref.current) ref.current.value = '';
+  };
+  const photo = async (event: ChangeEvent<HTMLInputElement>, wishlist: boolean) => {
+    const file = event.target.files?.[0]; if (!file) return;
+    try {
+      const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = reject; reader.onload = () => { if (typeof reader.result === 'string') resolve(reader.result); else reject(new Error()); }; reader.readAsDataURL(file); });
+      const image = new Image(); image.src = data; await image.decode(); const canvas = document.createElement('canvas'); const scale = Math.min(1, 360 / image.width); canvas.width = image.width * scale; canvas.height = image.height * scale; const ctx = canvas.getContext('2d'); if (!ctx) return; ctx.drawImage(image, 0, 0, canvas.width, canvas.height); const resized = canvas.toDataURL('image/jpeg', .6); if (wishlist) setWdraft(resized); else setDraft(resized);
+    } catch { setMessage(t('Could not open this photo. Try another image.')); }
+  };
+  const exportBackup = () => {
+    const blob = new Blob([serializeBackup(s)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `lime-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setMessage(t('Backup downloaded'));
+  };
+  const importBackupFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      setRestorePending({ ...restoreState(parseBackup(await file.text())), role: stateRef.current.role });
+    } catch (error) {
+      setMessage(t(error instanceof Error ? error.message : 'Could not read that backup.'));
+    }
+  };
+  const restoreBackup = () => {
+    if (!restorePending) return;
+    setS(current => ({ ...restorePending, role: current.role }));
+    setRestorePending(null);
+    setMessage(t('Backup restored'));
+  };
+  const chooseRole = (role: State['role']) => {
+    setS(current => ({ ...current, role, tab: 0 }));
+    setRoleChosen(true);
+  };
+  const buy = (wish: Wish) => {
+    const cost = pointsCost(wish.eur, s.rate); if (wish.bought || s.balance < cost) return;
+    const price = money(wish.eur);
+    setS(prev => ({ ...prev, balance: prev.balance - cost, wish: prev.wish.map(w => w.id === wish.id ? { ...w, bought: true } : w), notes: [...prev.notes, { t: t('Your user bought “{name}” for {price}', { name: wish.name, price }), d: new Date().toLocaleString(localeFor[language]) }], unread: prev.unread + 1 })); setProd(null); setMessage(t('Bought! Your provider was notified'));
+    try { if ('Notification' in window && Notification.permission === 'granted') new Notification(t('New purchase'), { body: wish.name }); } catch { /* Purchase stays recorded in Alerts. */ }
+  };
+  const watchFamily = (familyId: string) => {
+    if (syncChannel.current && supabase) void supabase.removeChannel(syncChannel.current);
+    syncChannel.current = subscribeToFamily(familyId, receiveFamilySnapshot, receiveFamilyStatus);
+  };
+  const saveFamilyLocally = (familyId: string, inviteCode: string, snapshot: FamilySnapshot) => {
+    setSyncFamilyId(familyId);
+    setSyncCode(inviteCode);
+    try {
+      localStorage.setItem(FAMILY_KEY, familyId);
+      localStorage.setItem(INVITE_KEY, inviteCode);
+    } catch {
+      setSyncError('The family is connected, but this browser could not save its connection.');
+    }
+    lastUploaded.current = JSON.stringify(snapshot.state);
+    syncVersion.current = snapshot.updatedAt;
+    syncConflictRef.current = null;
+    setSyncConflict(null);
+    setSyncReady(true);
+    watchFamily(familyId);
+  };
+  const createSharedFamily = async () => {
+    if (!syncConfigured) { setSyncError('Add the Supabase settings described in README.md first.'); return; }
+    setSyncBusy(true);
+    setSyncError('');
+    try {
+      const state = sharedState(stateRef.current);
+      const result = await createCloudFamily(state);
+      saveFamilyLocally(result.familyId, result.inviteCode, { state, updatedAt: result.updatedAt });
+      setSyncStatus('Connected');
+      setMessage(t('Family created. Share the code with your other device.'));
+    } catch (error) {
+      setSyncStatus('Sync unavailable');
+      setSyncError(error instanceof Error ? error.message : 'Could not create a family.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+  const joinSharedFamily = async () => {
+    const code = joinCode.trim().replace(/[\s-]/g, '').toLowerCase();
+    if (!/^[0-9a-f]{32}$/.test(code)) { setSyncError('Enter the complete 32-character family code.'); return; }
+    setSyncBusy(true);
+    setSyncError('');
+    try {
+      const result = await joinCloudFamily(code);
+      skipSyncWrite.current = true;
+      setS(current => mergeSharedState(current, result.state));
+      saveFamilyLocally(result.familyId, code, { state: result.state, updatedAt: result.updatedAt });
+      setConfirmJoin(false);
+      setJoinCode('');
+      setSyncStatus('Connected');
+      setMessage(t('This device is now connected to the family.'));
+    } catch (error) {
+      setSyncStatus('Sync unavailable');
+      setSyncError(error instanceof Error ? error.message : 'Could not join that family.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+  const reconnectFamily = async () => {
+    if (!syncFamilyId) return;
+    setSyncBusy(true);
+    setSyncError('');
+    try {
+      await ensureAnonymousSession();
+      const remote = await loadFamilyState(syncFamilyId);
+      const localSerialized = JSON.stringify(sharedState(stateRef.current));
+      const remoteSerialized = JSON.stringify(remote.state);
+      lastUploaded.current = remoteSerialized;
+      syncVersion.current = remote.updatedAt;
+      if (localSerialized !== remoteSerialized) {
+        reportSyncConflict(remote);
+      } else {
+        skipSyncWrite.current = true;
+        setS(current => mergeSharedState(current, remote.state));
+        syncConflictRef.current = null;
+        setSyncConflict(null);
+        setSyncReady(true);
+      }
+      watchFamily(syncFamilyId);
+      setSyncStatus(localSerialized !== remoteSerialized ? 'Sync conflict' : 'Connected');
+    } catch (error) {
+      setSyncStatus('Sync unavailable');
+      setSyncError(error instanceof Error ? error.message : 'Could not reconnect.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+  const disconnectFamily = async () => {
+    if (!syncFamilyId) return;
+    setSyncBusy(true);
+    try {
+      await leaveFamily(syncFamilyId);
+      if (syncChannel.current && supabase) await supabase.removeChannel(syncChannel.current);
+      syncChannel.current = null;
+      localStorage.removeItem(FAMILY_KEY);
+      localStorage.removeItem(INVITE_KEY);
+      setSyncFamilyId(null);
+      setSyncCode('');
+      setSyncReady(true);
+      lastUploaded.current = null;
+      syncVersion.current = null;
+      syncConflictRef.current = null;
+      setSyncConflict(null);
+      setSyncStatus('Not connected');
+      setSyncError('');
+      setMessage(t('This device was disconnected.'));
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : 'Could not disconnect this device.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+  const copyInviteCode = async () => {
+    try {
+      await navigator.clipboard.writeText(syncCode);
+      setMessage(t('Family code copied'));
+    } catch {
+      setMessage(t('Select and copy the family code manually.'));
+    }
+  };
+  const useRemoteFamilyData = () => {
+    if (!syncConflict) return;
+    syncVersion.current = syncConflict.updatedAt;
+    lastUploaded.current = JSON.stringify(syncConflict.state);
+    syncConflictRef.current = null;
+    setSyncConflict(null);
+    setSyncReady(true);
+    skipSyncWrite.current = true;
+    setS(current => mergeSharedState(current, syncConflict.state));
+    setSyncStatus('Connected');
+    setSyncError('');
+  };
+  const keepLocalFamilyData = async () => {
+    if (!syncConflict || !syncFamilyId) return;
+    const snapshot = sharedState(stateRef.current);
+    setSyncBusy(true);
+    setSyncError('');
+    try {
+      const updatedAt = await saveFamilyState(syncFamilyId, snapshot, syncConflict.updatedAt);
+      syncVersion.current = updatedAt;
+      lastUploaded.current = JSON.stringify(snapshot);
+      syncConflictRef.current = null;
+      setSyncConflict(null);
+      setSyncReady(true);
+      setSyncStatus('Connected');
+      setSyncError('');
+    } catch (error) {
+      try {
+        reportSyncConflict(await loadFamilyState(syncFamilyId));
+      } catch (loadError) {
+        setSyncStatus('Sync unavailable');
+        setSyncError(loadError instanceof Error ? loadError.message : error instanceof Error ? error.message : 'Could not resolve the sync conflict.');
+      }
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+  const isUser = s.role === 'user', names = isUser ? [t('Quests'), t('Long term'), t('Balance')] : [t('Quests'), t('Long term'), t('Alerts')];
+  const selected = s.wish.find(w => w.id === prod);
+  const formattedRateDate = currencyRateDate
+    ? new Intl.DateTimeFormat(localeFor[language], { dateStyle: 'medium' }).format(new Date(`${currencyRateDate}T12:00:00`))
+    : '';
+  return <><style>{limeCSS}</style><div id="app" data-theme={themes.includes(s.theme ?? '') ? s.theme : 'lime'} data-tab={s.tab} aria-label="Lime">
+    {loaded && !roleChosen && <main className="role-setup" aria-labelledby="role-title">
+      <h1 id="role-title">{t('Welcome to Lime')}</h1>
+      <p>{t('Choose how this device will use Lime.')}</p>
+      <p className="hint">{t('You can only have one role on this device.')}</p>
+      <Button className="btn role-choice" onClick={() => chooseRole('user')}>{t('Continue as user')}</Button>
+      <Button className="btn role-choice" onClick={() => chooseRole('provider')}>{t('Continue as provider')}</Button>
+    </main>}
+    {loaded && roleChosen && !settings && <>
+    <div className="top"><span>{t(isUser ? 'User view' : 'Provider view')}</span>{isUser && <Button className="chip" aria-label={t('Balance: {balance} points', { balance: s.balance })} onClick={() => tab(2)}>{s.balance}✱</Button>}</div>
+    <div className="tabs" role="tablist" aria-label={t('Views')}>{names.map((name, i) => <Button variant="ghost" key={name} className={`tab${s.tab === i ? ' on' : ''}`} role="tab" aria-selected={s.tab === i} onClick={() => tab(i)}>{name}{!isUser && i === 2 && s.unread > 0 && <span className="badge">{s.unread}</span>}</Button>)}</div>
+    <main key={`${s.role}-${s.tab}`}>
+      {isUser && s.tab === 0 && <>
+        {!s.tasks.some(task => task.kind === 'q' && task.st !== 'done') && <div className="empty">{t('No quests yet. Your provider adds them in the provider view.')}</div>}
+        {s.tasks.filter(task => task.kind === 'q' && task.st !== 'done').map(task => task.st === 'ok'
+          ? <Button key={task.id} className="claim" onClick={() => { setS(prev => ({ ...prev, balance: prev.balance + task.pts, tasks: prev.tasks.map(item => item.id === task.id ? { ...item, st: 'done' } : item) })); setMessage(`+${task.pts}✱`); }}><span>{t('Claim')}</span><span>{task.pts}✱</span></Button>
+          : task.st === 'sent'
+            ? <div key={task.id} className="card waiting"><div className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></div><span className="hint">{t('Waiting for a provider to check your photo…')}</span></div>
+            : open === task.id
+              ? <div key={task.id} className="card"><div className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></div><label className="photo">{draft ? <img src={draft} alt={t('Your photo')} /> : t('Take photo')}<input type="file" aria-label={t('Quest photo')} accept="image/*" capture="environment" onChange={event => void photo(event, false)} /></label><Button className="btn" disabled={!draft} onClick={() => { updateTask(task.id, { st: 'sent', photo: draft }); setOpen(null); setDraft(''); setMessage(t('Sent to your provider')); }}>{t('Submit')}</Button></div>
+              : <Button variant="ghost" key={task.id} className="card tap" onClick={() => { setOpen(task.id); setDraft(''); }}><span className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></span></Button>)}
+      </>}
+      {isUser && s.tab === 1 && <>
+        {!s.tasks.some(task => task.kind === 't') && <div className="empty">{t('No long-term tasks yet. Your provider adds them in the provider view.')}</div>}
+        {s.tasks.filter(task => task.kind === 't').map(task => <div className="card" key={task.id}>
+          <span className="name">{task.name}</span><span className="pts">{task.pts}✱ {t('per hour')}</span>
+          <span className="hint">{t(task.st === 'run' ? 'timer running' : 'start timer')}</span><span className="timer">{hms(task.st === 'run' ? (now - task.start) / 1000 : 0)}</span>
+          <Button className={`btn${task.st === 'run' ? ' no' : ''}`} onClick={() => {
+            if (task.st === 'run') {
+              const points = timerPoints(Date.now() - task.start, task.pts);
+              setS(prev => ({ ...prev, balance: prev.balance + points, tasks: prev.tasks.map(item => item.id === task.id ? { ...item, st: 'idle' } : item) }));
+              setMessage(`+${points}✱${t(' earned')}`);
+            } else {
+              const time = Date.now(); setNow(time); updateTask(task.id, { st: 'run', start: time });
+            }
+          }}>{t(task.st === 'run' ? 'Stop' : 'Start')}</Button>
+        </div>)}
+      </>}
+      {isUser && s.tab === 2 && (selected
+        ? <>
+          <Button className="btn no" onClick={() => setProd(null)}>{t('Back')}</Button>
+          <div className="card"><div className="row"><span className="name">{selected.name}</span><span className="pts">{pointsCost(selected.eur, s.rate)}✱</span></div>
+            <div className={`pic${selected.img ? ' has-image' : ''}`}>{selected.img ? <img src={selected.img} alt={selected.name} /> : selected.name}</div>
+            {selected.url && <a className="hint" href={selected.url} target="_blank" rel="noopener noreferrer">{t('Open product page ({host})', { host: host(selected.url) })}</a>}
+            <span className="hint">{selected.bought ? t('already bought') : s.balance < pointsCost(selected.eur, s.rate) ? t('you need {points}✱ more', { points: pointsCost(selected.eur, s.rate) - s.balance }) : t('ready to trade')}</span>
+            <Button className="btn" disabled={selected.bought || s.balance < pointsCost(selected.eur, s.rate)} onClick={() => buy(selected)}>{t('Trade ✱ for Product')}</Button>
+          </div>
+        </>
+        : <>
+          <div className="bal"><div><span className="big">{s.balance}✱</span></div></div><h2>{t('Wishlist')}</h2>
+          <div className="frm wishlist-form">
+            <input ref={wl} type="text" className="product-link" placeholder={t('Paste product link')} aria-label={t('Paste product link')} />
+            <label className="photo wishlist-photo">{wdraft ? <img src={wdraft} alt={t('Product picture')} /> : t('Add picture')}<input type="file" aria-label={t('Product picture')} accept="image/*" onChange={event => void photo(event, true)} /></label>
+            <input ref={wn} type="text" placeholder={t('Name (optional)')} aria-label={t('Name (optional)')} />
+            <input ref={wp} type="number" className="product-price" min="0" step="0.01" placeholder={t('Price {currency}', { currency })} aria-label={t('Price {currency}', { currency })} />
+            <Button className="btn" onClick={addWish}>{t('Add')}</Button>
+          </div>
+          {!s.wish.length && <div className="empty">{t('Add something you want. Its price turns into ✱ automatically.')}</div>}
+          <div className="grid">{s.wish.map(wish => <Button variant="ghost" className={`card prod${wish.bought ? ' done' : ''}`} key={wish.id} onClick={() => setProd(wish.id)}>{wish.img && <img src={wish.img} alt="" />}<span>{wish.name}</span><span className="pts">{wish.bought ? t('bought ✓') : `${pointsCost(wish.eur, s.rate)}✱`}</span></Button>)}</div>
+        </>)}
+      {!isUser && s.tab < 2 && <>
+        <div className="card" key={s.tab}><span className="name">{t(s.tab === 0 ? 'New quest' : 'New long-term task')}</span>
+          <div className="frm task-form"><input ref={tn} type="text" placeholder={t('Task')} aria-label={t('Task')} />
+            <input ref={tp} className="task-points" type="number" min="0" step="0.01" placeholder={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / hour', { currency })} aria-label={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / hour', { currency })} /></div>
+          <Button className="btn" onClick={addTask}>{t('Add task')}</Button>
+        </div>
+        {s.tasks.filter(task => task.kind === (s.tab === 0 ? 'q' : 't')).map(task => <div className="card" key={task.id}>
+          <div className="row"><span className="name">{task.name}</span><span className="pts">{money(pointsToEur(task.pts, s.rate))}{task.kind === 't' ? '/h' : ''}</span></div>
+          <span className="hint">{t(task.st === 'sent' ? 'photo waiting' : task.st === 'ok' ? 'approved, user can claim' : task.st === 'done' ? 'done' : task.st === 'run' ? 'timer running' : 'open')}</span>
+          {task.st === 'sent' && <><img className="submitted-photo" src={task.photo} alt={t('Submitted photo')} /><div className="frm"><Button className="btn" onClick={() => updateTask(task.id, { st: 'ok' })}>{t('Approve')}</Button><Button className="btn no" onClick={() => updateTask(task.id, { st: 'open' })}>{t('Try again')}</Button></div></>}
+          {task.st === 'done' && task.kind === 'q' && <Button className="btn no" onClick={() => updateTask(task.id, { st: 'open' })}>{t('Repeat quest')}</Button>}
+          <Button className="btn no" onClick={() => setS(prev => ({ ...prev, tasks: prev.tasks.filter(item => item.id !== task.id) }))}>{t('Delete')}</Button>
+        </div>)}
+      </>}
+      {!isUser && s.tab === 2 && <>
+        <div className="card"><span className="name">{t('Exchange rate')}</span><span className="pts">{t('1 point = {money}', { money: money(fixedRate) })}</span><span className="hint">{t('User balance: {money}', { money: money(pointsToEur(s.balance, s.rate)) })}</span></div>
+        <h2>{t('Purchases')}</h2>{!s.notes.length && <div className="empty">{t('No purchases yet. You’ll be notified here.')}</div>}
+        {s.notes.slice().reverse().map((note, i) => <div className="card" key={i}><span>{note.t}</span><span className="hint">{note.d}</span></div>)}
+      </>}
+    </main>
+    <Button ref={gear} className="gear" variant="ghost" aria-label={t('Settings')} title={t('Settings')} onClick={() => { setSettings(true); setConfirm(false); }}><Settings size={28} /></Button>
+    </>}
+    {loaded && roleChosen && settings && <section className="settings-page" ref={settingsPage} tabIndex={-1} aria-label={t('Settings')}>
+      <header className="settings-header"><Button className="btn no" onClick={() => setSettings(false)}>{t('Back')}</Button><span className="name">{t('Settings')}</span></header>
+      <div className="card"><span className="name">{t('Language')}</span><select className="settings-select" aria-label={t('Language')} value={language} onChange={event => setS(prev => ({ ...prev, language: event.target.value as Language }))}>{languages.map(option => <option value={option} key={option}>{languageNames[option]}</option>)}</select></div>
+      <div className="card">
+        <span className="name">{t('Currency')}</span>
+        <select className="settings-select" aria-label={t('Currency')} value={currency} onChange={event => setS(prev => ({ ...prev, currency: event.target.value as Currency }))}>
+          {currencies.map(option => <option value={option} key={option} disabled={!currencyRates[option]}>{option} — {currencyName(language, option)}</option>)}
+        </select>
+        <span className="hint">{t('Amounts are stored in euros and converted using the latest available exchange rate.')}</span>
+        <span className="hint" role="status">{currencyRateStatus === 'loading' ? t('Loading exchange rates…') : currencyRateStatus === 'error' ? t('Could not load exchange rates. Euro remains available.') : currencyRateStatus === 'cached' ? t('Using saved exchange rates from {date}.', { date: formattedRateDate }) : t('Rates updated {date}', { date: formattedRateDate })}</span>
+        <Button className="btn no" disabled={ratesBusy} onClick={() => void refreshCurrencyRates()}>{ratesBusy ? t('Loading exchange rates…') : t('Refresh rates')}</Button>
+      </div>
+      <div className="card"><span className="name">{t('Theme')}</span><div className="frm">{themes.map(theme => <Button variant="ghost" className="sw" data-theme={theme} key={theme} aria-pressed={(s.theme ?? 'lime') === theme} onClick={() => setS(prev => ({ ...prev, theme }))}><span /><span /><span /><em>{theme[0]?.toUpperCase()}{theme.slice(1)}</em></Button>)}</div></div>
+      <div className="card">
+        <span className="name">{t('Device sharing')}</span>
+        <span className="hint">{t(syncStatus)}</span>
+        {!syncConfigured && <span className="hint">{t('Add your Supabase URL and publishable key to .env.local, then restart the app. Setup steps are in README.md.')}</span>}
+        {syncConfigured && !syncFamilyId && <>
+          <span className="hint">{t('Create a family on the device with your current data, then enter its code on another device.')}</span>
+          <Button className="btn" disabled={syncBusy} onClick={() => void createSharedFamily()}>{syncBusy ? t('Connecting…') : t('Create family code')}</Button>
+          <div className="frm device-join">
+            <input value={joinCode} onChange={event => { setJoinCode(event.target.value); setConfirmJoin(false); }} placeholder={t('Paste family code')} aria-label={t('Paste family code')} />
+            <Button className="btn" disabled={syncBusy || !joinCode.trim()} onClick={() => {
+              if (!confirmJoin) {
+                setSyncError('');
+                setConfirmJoin(true);
+              } else void joinSharedFamily();
+            }}>{confirmJoin ? t('Replace data & join') : t('Join family')}</Button>
+          </div>
+          {confirmJoin && <div className="frm device-actions"><span className="hint">{t('Joining replaces this device’s tasks, points and wishlist.')}</span><Button className="btn no" onClick={() => setConfirmJoin(false)}>{t('Cancel')}</Button></div>}
+        </>}
+        {syncConfigured && syncFamilyId && <>
+          <span className="hint">{t('Share this code only with people in your household.')}</span>
+          <div className="sharing-code">{syncCode || t('Code saved on this device')}</div>
+          {syncCode && <Button className="btn no" onClick={() => void copyInviteCode()}>{t('Copy family code')}</Button>}
+          {syncStatus !== 'Connected' && <Button className="btn" disabled={syncBusy} onClick={() => void reconnectFamily()}>{syncBusy ? t('Connecting…') : t('Reconnect')}</Button>}
+          <Button className="btn no" disabled={syncBusy} onClick={() => void disconnectFamily()}>{t('Disconnect this device')}</Button>
+        </>}
+        {syncConflict && <div className="card" role="alert">
+          <span className="hint">{t('Both devices changed shared data. Choose which version to keep; the other version will be replaced.')}</span>
+          <div className="frm device-actions">
+            <Button className="btn no" disabled={syncBusy} onClick={useRemoteFamilyData}>{t('Use other device’s data')}</Button>
+            <Button className="btn" disabled={syncBusy} onClick={() => void keepLocalFamilyData()}>{syncBusy ? t('Saving…') : t('Keep this device’s data')}</Button>
+          </div>
+        </div>}
+        {syncError && <span className="hint" role="alert">{t(syncError)}</span>}
+      </div>
+      <div className="card">
+        <span className="name">{t('Backup and restore')}</span>
+        <span className="hint">{t('Save your tasks, points, wishlist and photos in a backup file.')}</span>
+        <Button className="btn" onClick={exportBackup}>{t('Download backup')}</Button>
+        <input ref={backupFile} type="file" accept=".json,application/json" hidden onChange={event => void importBackupFile(event)} />
+        <Button className="btn no" onClick={() => backupFile.current?.click()}>{t('Choose backup to restore')}</Button>
+        {restorePending && <div className="card">
+          <span className="hint">{t('Restoring replaces this device’s current data. Continue?')}</span>
+          <div className="frm device-actions"><Button className="btn no" onClick={() => setRestorePending(null)}>{t('Cancel')}</Button><Button className="btn" onClick={restoreBackup}>{t('Replace data')}</Button></div>
+        </div>}
+      </div>
+      <div className="card"><span className="name">{t('Notifications')}</span><span className="hint">{notification === 'granted' ? t('On for this device.') : notification === 'unsupported' ? t('Not available in this browser.') : notification === 'denied' ? t('Blocked. Allow them in your browser settings.') : t('Get a pop-up on this device when something is bought.')}</span>{notification === 'default' && <Button className="btn" onClick={async () => { try { const result = await Notification.requestPermission(); setNotification(result); setMessage(t(result === 'granted' ? 'Notifications on' : 'Notifications blocked')); } catch { setMessage(t('Not available here')); } }}>{t('Turn on')}</Button>}</div>
+      {!isUser && <div className="card"><span className="name">{t('Exchange rate')}</span><span className="hint">{t('1 point = {money}', { money: money(fixedRate) })}.</span></div>}
+      <div className="card">
+        <span className="name">{t('Start over')}</span>
+        <span className="hint">{t('Resets Lime data on this device. When device sharing is connected, the reset also applies across the family.')}</span>
+        {!confirm ? <Button className="btn no" onClick={() => setConfirm(true)}>{t('Reset app')}</Button> : <>
+          <span className="hint" role="alert">{t('This cannot be undone. Download a backup first if you may need this data.')}</span>
+          <div className="frm device-actions">
+            <Button className="btn no" onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
+            <Button className="btn" onClick={() => { setS({ ...defaultState(), role: s.role, theme: s.theme, language: s.language, currency: s.currency }); setConfirm(false); setSettings(false); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setMessage(t('App reset')); }}>{t('Delete everything')}</Button>
+          </div>
+        </>}
+      </div>
+    </section>}
+    {message && <div className="toast" role="status">{message}</div>}
+  </div></>;
+}
