@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { ArrowRight, Bell, Camera, Check, Clock3, Gift, List, Moon, Plus, Play, Settings, ShoppingBag, Star, Sun, Timer, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { checkDeviceNotificationPermission, requestDeviceNotificationPermission, showDeviceNotification } from '@/lib/device-notifications';
 import { parseBackup, serializeBackup } from '@/lib/lime-backup';
 import { LIME_FIXED_RATE, migrateLegacyLongTermTaskRate, type DeviceState, type Task, type Theme, type Wish } from '@/lib/lime-shared';
 import { fetchCurrencyRates, readCurrencyRateCache, saveCurrencyRateCache, type CurrencyRates } from '@/lib/currency-rates';
@@ -156,9 +157,12 @@ function Lime() {
   const syncConflictRef = useRef<FamilySnapshot | null>(null);
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
   const timerNeedsResumeNotice = useRef(false);
+  const notificationId = useRef(0);
   const stateRef = useRef(s);
   stateRef.current = s;
   const language = s.language ?? 'en';
+  const languageRef = useRef(language);
+  languageRef.current = language;
   const currency = s.currency ?? 'EUR';
   const themeMode = s.themeMode ?? 'light';
   const t = (key: string, values: Record<string, string | number> = {}) => translate(language, key, values);
@@ -205,7 +209,8 @@ function Lime() {
   };
   const receiveFamilySnapshot = (snapshot: FamilySnapshot) => {
     const serialized = JSON.stringify(snapshot.state);
-    const localSerialized = JSON.stringify(sharedState(stateRef.current));
+    const current = stateRef.current;
+    const localSerialized = JSON.stringify(sharedState(current));
     if (localSerialized !== lastUploaded.current && localSerialized !== serialized) {
       reportSyncConflict(snapshot);
       return;
@@ -213,6 +218,36 @@ function Lime() {
     syncVersion.current = snapshot.updatedAt;
     lastUploaded.current = serialized;
     if (localSerialized === serialized) return;
+    const notifications: { title: string; message: string; name: string }[] = [];
+    if (current.role === 'user') {
+      for (const task of snapshot.state.tasks) {
+        if (task.kind === 'q' && !current.tasks.some(existing => existing.id === task.id)) {
+          notifications.push({ title: 'New quest', message: 'A new quest was added: {name}', name: task.name });
+        }
+      }
+    } else {
+      for (const task of snapshot.state.tasks) {
+        const previous = current.tasks.find(existing => existing.id === task.id);
+        if (task.st === 'sent' && previous?.st !== 'sent') {
+          notifications.push({ title: 'Approval needed', message: 'Quest submitted for approval: {name}', name: task.name });
+        }
+      }
+      for (const wish of snapshot.state.wish) {
+        const previous = current.wish.find(existing => existing.id === wish.id);
+        if (wish.bought && previous?.bought !== true) {
+          notifications.push({ title: 'Purchase request', message: 'Purchase requested: {name}', name: wish.name });
+        }
+      }
+    }
+    for (const notification of notifications) {
+      const body = translate(languageRef.current, notification.message, { name: notification.name });
+      setMessage(body);
+      notificationId.current = notificationId.current % 2147483646 + 1;
+      void showDeviceNotification(notificationId.current, translate(languageRef.current, notification.title), body).catch(error => {
+        console.error('Could not display a device notification.', error);
+        setMessage(translate(languageRef.current, 'Could not show a device notification. The alert is still in Lime.'));
+      });
+    }
     skipSyncWrite.current = true;
     setS(current => mergeSharedState(current, snapshot.state));
   };
@@ -238,7 +273,10 @@ function Lime() {
       setS({ ...defaultState(), ...browserPreferences() });
     }
     setNow(Date.now()); setLoaded(true);
-    if ('Notification' in window) setNotification(Notification.permission);
+    void checkDeviceNotificationPermission().then(setNotification).catch(error => {
+      console.error('Could not check device notification permission.', error);
+      setNotification('unsupported');
+    });
   }, []);
   useEffect(() => { if (loaded && roleChosen) { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { setMessage(t('Device storage is full. Changes may not be saved.')); } } }, [s, loaded, roleChosen]);
   useEffect(() => {
@@ -405,8 +443,7 @@ function Lime() {
   const buy = (wish: Wish) => {
     const cost = pointsCost(wish.eur, s.rate); if (wish.bought || s.balance < cost) return;
     const price = money(wish.eur);
-    setS(prev => ({ ...prev, balance: prev.balance - cost, wish: prev.wish.map(w => w.id === wish.id ? { ...w, bought: true } : w), notes: [...prev.notes, { t: t('Your user bought “{name}” for {price}', { name: wish.name, price }), d: new Date().toLocaleString(localeFor[language]) }], unread: prev.unread + 1 })); setProd(null); setMessage(t('Bought! Your provider was notified'));
-    try { if ('Notification' in window && Notification.permission === 'granted') new Notification(t('New purchase'), { body: wish.name }); } catch { /* Purchase stays recorded in Alerts. */ }
+    setS(prev => ({ ...prev, balance: prev.balance - cost, wish: prev.wish.map(w => w.id === wish.id ? { ...w, bought: true } : w), notes: [...prev.notes, { t: t('Your user bought “{name}” for {price}', { name: wish.name, price }), d: new Date().toLocaleString(localeFor[language]) }], unread: prev.unread + 1 })); setProd(null); setMessage(t('Purchase request saved.'));
   };
   const watchFamily = (familyId: string) => {
     if (syncChannel.current && supabase) void supabase.removeChannel(syncChannel.current);
@@ -624,7 +661,7 @@ function Lime() {
           : task.st === 'sent'
             ? <div key={task.id} className="card waiting"><div className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></div><span className="hint">{t('Waiting for a provider to check your photo…')}</span></div>
             : open === task.id
-              ? <div key={task.id} className="card"><div className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></div><label className="photo">{draft ? <img src={draft} alt={t('Your photo')} /> : t('Take photo')}<input type="file" aria-label={t('Quest photo')} accept="image/*" capture="environment" onChange={event => void photo(event, false)} /></label><Button className="btn" disabled={!draft} onClick={() => { updateTask(task.id, { st: 'sent', photo: draft }); setOpen(null); setDraft(''); setMessage(t('Sent to your provider')); }}>{t('Submit')}</Button></div>
+              ? <div key={task.id} className="card"><div className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></div><label className="photo">{draft ? <img src={draft} alt={t('Your photo')} /> : t('Take photo')}<input type="file" aria-label={t('Quest photo')} accept="image/*" capture="environment" onChange={event => void photo(event, false)} /></label><Button className="btn" disabled={!draft} onClick={() => { setS(prev => ({ ...prev, tasks: prev.tasks.map(item => item.id === task.id ? { ...item, st: 'sent', photo: draft } : item), unread: prev.unread + 1 })); setOpen(null); setDraft(''); setMessage(t('Sent to your provider')); }}>{t('Submit')}</Button></div>
               : <Button variant="ghost" key={task.id} className="card tap" onClick={() => { setOpen(task.id); setDraft(''); }}><span className="row"><span className="name">{task.name}</span><span className="pts">{task.pts}✱</span></span></Button>)}
       </>}
       {isUser && s.tab === 1 && <>
@@ -766,7 +803,20 @@ function Lime() {
       <section className="settings-group" aria-labelledby="settings-device">
         <h2 id="settings-device">{t('Device')}</h2>
         <div className="settings-grid">
-          <div className="card"><span className="name">{t('Notifications')}</span><span className="hint">{notification === 'granted' ? t('On for this device.') : notification === 'unsupported' ? t('Not available in this browser.') : notification === 'denied' ? t('Blocked. Allow them in your browser settings.') : t('Get a pop-up on this device when something is bought.')}</span>{notification === 'default' && <Button className="btn" onClick={async () => { try { const result = await Notification.requestPermission(); setNotification(result); setMessage(t(result === 'granted' ? 'Notifications on' : 'Notifications blocked')); } catch { setMessage(t('Not available here')); } }}>{t('Turn on')}</Button>}</div>
+          <div className="card">
+            <span className="name">{t('Notifications')}</span>
+            <span className="hint">{notification === 'granted' ? t('On for this device.') : notification === 'unsupported' ? t('Not available on this device.') : notification === 'denied' ? t('Blocked. Allow them in your device settings.') : t('When Lime is open, get alerts for new quests, approval requests, and purchase requests.')}</span>
+            {notification === 'default' && <Button className="btn" onClick={async () => {
+              try {
+                const result = await requestDeviceNotificationPermission();
+                setNotification(result);
+                setMessage(t(result === 'granted' ? 'Notifications on' : result === 'unsupported' ? 'Not available here' : 'Notifications blocked'));
+              } catch (error) {
+                console.error('Could not request device notification permission.', error);
+                setMessage(t('Could not enable notifications.'));
+              }
+            }}>{t('Turn on')}</Button>}
+          </div>
           {!isUser && <div className="card"><span className="name">{t('Exchange rate')}</span><span className="hint">{t('1 point = {money}', { money: money(fixedRate) })}.</span></div>}
           <div className="card settings-danger">
             <span className="name">{t('Start over')}</span>

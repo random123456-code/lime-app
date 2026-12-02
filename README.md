@@ -30,6 +30,10 @@ On a new device, choose a language and currency, then choose **User** or **Provi
 
 The family code grants access to the shared tasks, points, wishlist, and purchase alerts. Share it only with trusted household members. Each device keeps its own selected role, theme, language, and currency. Changes sync when both devices are online. If both devices have different edits when they reconnect, Lime pauses syncing and asks which device's version to keep; choosing one replaces the other version.
 
+## Notifications
+
+When Lime is open and family sync is connected, the user device gets an alert when the provider adds a quest. The provider device gets an alert when the user submits a quest for approval or requests a purchase. Enable notification permission in Lime and, if needed, in the device settings. Alerts are in-app and local device notifications; they are not delivered while Lime is closed.
+
 ## Language and currency
 
 Choose English, German, Spanish, or French and EUR, USD, GBP, CAD, AUD, or CHF during first-run setup, or change them later in **Settings**. Theme choices include Lime, Strawberry, Blueberry, Lemon, Orange, and Grape in light and dark modes. Monetary values are stored in euros and converted for display and new price entries using the latest available rates from the Frankfurter API. Rates are cached on the device for offline use; the settings page shows the rate date.

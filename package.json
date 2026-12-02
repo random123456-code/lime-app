@@ -13,6 +13,7 @@
   "dependencies": {
     "@capacitor/android": "^9.0.0",
     "@capacitor/core": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
     "@supabase/supabase-js": "^2.119.2",
     "@tanstack/react-router": "^1.120.5",
     "lucide-react": "^0.468.0",
