@@ -1,9 +1,9 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Settings } from 'lucide-react';
+import { ArrowRight, Bell, Camera, Check, Clock3, Gift, List, Moon, Plus, Play, Settings, ShoppingBag, Star, Sun, Timer, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { parseBackup, serializeBackup } from '@/lib/lime-backup';
-import { LIME_FIXED_RATE, type DeviceState, type Task, type Wish } from '@/lib/lime-shared';
+import { LIME_FIXED_RATE, migrateLegacyLongTermTaskRate, type DeviceState, type Task, type Theme, type Wish } from '@/lib/lime-shared';
 import { fetchCurrencyRates, readCurrencyRateCache, saveCurrencyRateCache, type CurrencyRates } from '@/lib/currency-rates';
 import { currencies, currencyName, euroAmount, formatMoney, languageNames, languages, localeFor, translate, type Currency, type Language } from '@/lib/lime-i18n';
 import {
@@ -26,24 +26,86 @@ export type State = DeviceState;
 const KEY = 'questapp-v2';
 const FAMILY_KEY = 'questapp-family-v1';
 const INVITE_KEY = 'questapp-invite-v1';
-const themes = ['lime', 'pink', 'ocean', 'mint', 'sunny', 'lavender'];
-export const defaultState = (): State => ({ role: 'user', tab: 0, rate: .25, balance: 0, tasks: [], wish: [], notes: [], unread: 0, language: 'en', currency: 'EUR' });
+const themes: Theme[] = ['lime', 'strawberry', 'blueberry', 'lemon', 'orange', 'grape'];
+const themeLabels: Record<Theme, string> = {
+  lime: 'Lime',
+  strawberry: 'Strawberry',
+  blueberry: 'Blueberry',
+  lemon: 'Lemon',
+  orange: 'Orange',
+  grape: 'Grape',
+};
+type TutorialVisual = 'user-quests' | 'user-timer' | 'user-wishes' | 'provider-quests' | 'provider-tasks' | 'provider-alerts';
+const tutorialVisuals: Record<TutorialVisual, { icons: [LucideIcon, LucideIcon, LucideIcon]; labels: [string, string, string] }> = {
+  'user-quests': { icons: [List, Camera, Check], labels: ['Quests', 'Submit', 'Claim'] },
+  'user-timer': { icons: [Timer, Play, Check], labels: ['Long term', 'Start', 'Stop'] },
+  'user-wishes': { icons: [Gift, Plus, Star], labels: ['Wishlist', 'Add', 'Balance'] },
+  'provider-quests': { icons: [List, Camera, Check], labels: ['New quest', 'photo waiting', 'Approve'] },
+  'provider-tasks': { icons: [Timer, Clock3, Check], labels: ['Long term', 'per 10 minutes', 'Delete'] },
+  'provider-alerts': { icons: [Bell, ShoppingBag, Settings], labels: ['Alerts', 'Purchases', 'Settings'] },
+};
+const tutorialSlides: Record<State['role'], { title: string; body: string; visual: TutorialVisual }[]> = {
+  user: [
+    { title: 'Complete quests', body: 'Choose a quest, take a photo, and send it to your provider. Once approved, claim your points.', visual: 'user-quests' },
+    { title: 'Earn with long-term tasks', body: 'Start a task timer while you work. Stop it when you finish to earn points for your time.', visual: 'user-timer' },
+    { title: 'Spend points on wishes', body: 'Add a wish with its price, then exchange your points for it when you have enough.', visual: 'user-wishes' },
+  ],
+  provider: [
+    { title: 'Create quests', body: 'Set a task and price. Review submitted photos, then approve them or ask for another try.', visual: 'provider-quests' },
+    { title: 'Set ongoing tasks', body: 'Add long-term tasks with a reward per 10 minutes. They stay until you remove them.', visual: 'provider-tasks' },
+    { title: 'Track rewards', body: 'Check Alerts for purchases. Change language, currency, and themes in Settings.', visual: 'provider-alerts' },
+  ],
+};
+const legacyThemes: Record<string, Theme> = {
+  pink: 'strawberry',
+  ocean: 'blueberry',
+  mint: 'lime',
+  sunny: 'lemon',
+  lavender: 'grape',
+  grapefruit: 'strawberry',
+  'blood-orange': 'strawberry',
+  yuzu: 'lemon',
+  kiwi: 'lime',
+};
+export const defaultState = (): State => ({ role: 'user', tab: 0, rate: .25, balance: 0, tasks: [], wish: [], notes: [], unread: 0, theme: 'lime', language: 'en', currency: 'EUR', themeMode: 'light', tutorialCompleted: false });
 export const fixedRate = LIME_FIXED_RATE;
 export const restoreState = (saved: Partial<State>): State => {
   const savedRole = (saved as { role?: string }).role;
   const role = savedRole === 'parent' ? 'provider' : savedRole === 'kid' ? 'user' : undefined;
+  const hasSavedRole = ['user', 'provider', 'parent', 'kid'].includes(String(savedRole));
+  const savedTheme = saved.theme as string | undefined;
+  const theme = savedTheme && themes.includes(savedTheme as Theme) ? savedTheme as Theme : legacyThemes[savedTheme ?? ''] ?? 'lime';
   return {
     ...defaultState(),
     ...saved,
     ...(role ? { role } : {}),
+    theme,
+    tutorialCompleted: typeof saved.tutorialCompleted === 'boolean' ? saved.tutorialCompleted : hasSavedRole,
     rate: fixedRate,
+    tasks: (saved.tasks ?? []).map(migrateLegacyLongTermTaskRate),
+    themeMode: saved.themeMode === 'dark' ? 'dark' : 'light',
     language: languages.includes(saved.language as Language) ? saved.language : 'en',
     currency: currencies.includes(saved.currency as Currency) ? saved.currency : 'EUR',
   };
 };
+const browserPreferences = (): Pick<State, 'language' | 'currency'> => {
+  const parts = (typeof navigator === 'undefined' ? 'en-US' : navigator.language || 'en-US').split(/[-_]/);
+  const language = languages.includes(parts[0] as Language) ? parts[0] as Language : 'en';
+  const region = (parts[1] ?? '').toUpperCase();
+  const currency: Currency = region === 'US' ? 'USD'
+    : region === 'GB' ? 'GBP'
+      : region === 'CA' ? 'CAD'
+        : region === 'AU' ? 'AUD'
+          : region === 'CH' ? 'CHF' : 'EUR';
+  return { language, currency };
+};
 export const pointsCost = (price: number, rate: number) => Math.ceil(price / rate);
 export const pointsToEur = (points: number, rate: number) => points * rate;
-export const timerPoints = (milliseconds: number, pointsPerHour: number) => Math.floor(milliseconds / 3600000 * pointsPerHour);
+export const timerPoints = (milliseconds: number, pointsPerTenMinutes: number, accruedPoints = 0) => {
+  const total = milliseconds / 600000 * pointsPerTenMinutes + accruedPoints;
+  const points = Math.floor(total + 1e-9);
+  return { points, accruedPoints: Math.max(0, total - points) };
+};
 const parseLocalizedAmount = (value: string) => Number(value.trim().replace(/\s/g, '').replace(',', '.'));
 const hms = (seconds: number) => { const s = Math.max(0, Math.floor(seconds)); return [Math.floor(s / 3600), Math.floor(s % 3600 / 60), s % 60].map(n => String(n).padStart(2, '0')).join(':'); };
 const host = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
@@ -57,6 +119,8 @@ function Lime() {
   const [s, setS] = useState<State>(defaultState);
   const [loaded, setLoaded] = useState(false);
   const [roleChosen, setRoleChosen] = useState(false);
+  const [setupStep, setSetupStep] = useState<'preferences' | 'role'>('preferences');
+  const [tutorialStep, setTutorialStep] = useState(0);
   const [open, setOpen] = useState<number | null>(null);
   const [prod, setProd] = useState<number | null>(null);
   const [draft, setDraft] = useState('');
@@ -96,8 +160,19 @@ function Lime() {
   stateRef.current = s;
   const language = s.language ?? 'en';
   const currency = s.currency ?? 'EUR';
+  const themeMode = s.themeMode ?? 'light';
   const t = (key: string, values: Record<string, string | number> = {}) => translate(language, key, values);
   const money = (euros: number) => formatMoney(euros, currency, currencyRates, language);
+  const formatPoints = (points: number) => new Intl.NumberFormat(localeFor[language], { maximumFractionDigits: 2 }).format(points);
+  useEffect(() => {
+    const root = document.documentElement;
+    const previousMode = root.dataset.mode;
+    root.dataset.mode = themeMode;
+    return () => {
+      if (previousMode === undefined) delete root.dataset.mode;
+      else root.dataset.mode = previousMode;
+    };
+  }, [themeMode]);
   const refreshCurrencyRates = async () => {
     setRatesBusy(true);
     setCurrencyRateStatus('loading');
@@ -158,8 +233,10 @@ function Lime() {
           setRoleChosen(['user', 'provider', 'parent', 'kid'].includes(String(saved.role)));
           timerNeedsResumeNotice.current = restored.tasks.some(task => task.st === 'run');
         }
-      }
-    } catch { /* A fresh device starts with role selection. */ }
+      } else setS({ ...defaultState(), ...browserPreferences() });
+    } catch {
+      setS({ ...defaultState(), ...browserPreferences() });
+    }
     setNow(Date.now()); setLoaded(true);
     if ('Notification' in window) setNotification(Notification.permission);
   }, []);
@@ -272,7 +349,7 @@ function Lime() {
     if (!name || !(price > 0)) { setMessage(t('Enter a task and a price')); return; }
     if (!rate) { setMessage(t('Currency rates unavailable. Connect to the internet to refresh them.')); return; }
     const kind = s.tab === 0 ? 'q' : 't', pts = pointsCost(euroAmount(price, currency, currencyRates), s.rate);
-    setS(prev => ({ ...prev, tasks: [...prev.tasks, { id: Date.now(), name, pts, kind, st: kind === 'q' ? 'open' : 'idle', start: 0 }] }));
+    setS(prev => ({ ...prev, tasks: [...prev.tasks, { id: Date.now(), name, pts, kind, st: kind === 'q' ? 'open' : 'idle', start: 0, rateUnit: kind === 't' ? 'per-10-minutes' : undefined }] }));
     if (tn.current) tn.current.value = ''; if (tp.current) tp.current.value = '';
   };
   const addWish = () => {
@@ -320,9 +397,11 @@ function Lime() {
     setMessage(t('Backup restored'));
   };
   const chooseRole = (role: State['role']) => {
+    setTutorialStep(0);
     setS(current => ({ ...current, role, tab: 0 }));
     setRoleChosen(true);
   };
+  const finishTutorial = () => setS(current => ({ ...current, tutorialCompleted: true }));
   const buy = (wish: Wish) => {
     const cost = pointsCost(wish.eur, s.rate); if (wish.bought || s.balance < cost) return;
     const price = money(wish.eur);
@@ -487,20 +566,55 @@ function Lime() {
     }
   };
   const isUser = s.role === 'user', names = isUser ? [t('Quests'), t('Long term'), t('Balance')] : [t('Quests'), t('Long term'), t('Alerts')];
+  const currentTutorial = tutorialSlides[s.role][tutorialStep];
+  const currentTutorialVisual = tutorialVisuals[currentTutorial.visual];
+  const lastTutorialStep = tutorialStep === tutorialSlides[s.role].length - 1;
   const selected = s.wish.find(w => w.id === prod);
   const formattedRateDate = currencyRateDate
     ? new Intl.DateTimeFormat(localeFor[language], { dateStyle: 'medium' }).format(new Date(`${currencyRateDate}T12:00:00`))
     : '';
-  return <><style>{limeCSS}</style><div id="app" data-theme={themes.includes(s.theme ?? '') ? s.theme : 'lime'} data-tab={s.tab} aria-label="Lime">
-    {loaded && !roleChosen && <main className="role-setup" aria-labelledby="role-title">
+  return <><style>{limeCSS}</style><div id="app" data-theme={s.theme && themes.includes(s.theme) ? s.theme : 'lime'} data-mode={themeMode} data-tab={s.tab} aria-label="Lime">
+    {loaded && !roleChosen && setupStep === 'preferences' && <main className="role-setup" aria-labelledby="role-title">
       <h1 id="role-title">{t('Welcome to Lime')}</h1>
+      <p>{t('Choose your language and currency.')}</p>
+      <label className="setup-field"><span>{t('Language')}</span><select className="settings-select" aria-label={t('Language')} value={language} onChange={event => setS(prev => ({ ...prev, language: event.target.value as Language }))}>{languages.map(option => <option value={option} key={option}>{languageNames[option]}</option>)}</select></label>
+      <label className="setup-field"><span>{t('Currency')}</span><select className="settings-select" aria-label={t('Currency')} value={currency} onChange={event => setS(prev => ({ ...prev, currency: event.target.value as Currency }))}>{currencies.map(option => <option value={option} key={option}>{option} — {currencyName(language, option)}</option>)}</select></label>
+      <Button className="btn role-choice" onClick={() => setSetupStep('role')}>{t('Next')}</Button>
+    </main>}
+    {loaded && !roleChosen && setupStep === 'role' && <main className="role-setup" aria-labelledby="role-title">
+      <h1 id="role-title">{t('Choose your role')}</h1>
       <p>{t('Choose how this device will use Lime.')}</p>
+      <p className="hint">{t('Language')}: {languageNames[language]} · {t('Currency')}: {currency}</p>
       <p className="hint">{t('You can only have one role on this device.')}</p>
+      <Button className="btn no role-choice" onClick={() => setSetupStep('preferences')}>{t('Back')}</Button>
       <Button className="btn role-choice" onClick={() => chooseRole('user')}>{t('Continue as user')}</Button>
       <Button className="btn role-choice" onClick={() => chooseRole('provider')}>{t('Continue as provider')}</Button>
     </main>}
-    {loaded && roleChosen && !settings && <>
-    <div className="top"><span>{t(isUser ? 'User view' : 'Provider view')}</span>{isUser && <Button className="chip" aria-label={t('Balance: {balance} points', { balance: s.balance })} onClick={() => tab(2)}>{s.balance}✱</Button>}</div>
+    {loaded && roleChosen && !s.tutorialCompleted && !settings && <main className="tutorial" aria-label={t('Your Lime guide')}>
+      <div className="tutorial-heading">
+        <h1>{t('Your Lime guide')}</h1>
+        <span className="hint" role="status">{t('Step {current} of {total}', { current: tutorialStep + 1, total: tutorialSlides[s.role].length })}</span>
+      </div>
+      <article className="card tutorial-card" key={`${s.role}-${tutorialStep}`} aria-labelledby="tutorial-step-title" aria-live="polite">
+        <span className="tutorial-step-number" aria-hidden="true">{tutorialStep + 1}</span>
+        <div className="tutorial-visual" aria-hidden="true">{currentTutorialVisual.icons.map((Icon, index) => <div className="tutorial-visual-node" key={index}>
+          <span className="tutorial-visual-icon" data-step={index}><Icon size={24} strokeWidth={2.2} /></span>
+          <span className="tutorial-visual-label">{t(currentTutorialVisual.labels[index])}</span>
+          {index < 2 && <ArrowRight className="tutorial-visual-arrow" size={18} />}
+        </div>)}</div>
+        <h2 id="tutorial-step-title">{t(currentTutorial.title)}</h2>
+        <p>{t(currentTutorial.body)}</p>
+      </article>
+      <div className="tutorial-actions">
+        <Button className="btn no tutorial-skip" onClick={finishTutorial}>{t('Skip tutorial')}</Button>
+        <div className="frm">
+          <Button className="btn no" disabled={tutorialStep === 0} onClick={() => setTutorialStep(step => step - 1)}>{t('Previous')}</Button>
+          <Button className="btn" onClick={() => lastTutorialStep ? finishTutorial() : setTutorialStep(step => step + 1)}>{t(lastTutorialStep ? 'Start using Lime' : 'Next')}</Button>
+        </div>
+      </div>
+    </main>}
+    {loaded && roleChosen && s.tutorialCompleted && !settings && <>
+    <div className="top"><div className="top-brand"><img className="top-logo" src={`${import.meta.env.BASE_URL}icons/lime-mark.png`} alt="Lime logo" /><span>{t(isUser ? 'User view' : 'Provider view')}</span></div>{isUser && <div className="top-right"><Button className="chip" aria-label={t('Balance: {balance} points', { balance: s.balance })} onClick={() => tab(2)}>{s.balance}✱</Button></div>}</div>
     <div className="tabs" role="tablist" aria-label={t('Views')}>{names.map((name, i) => <Button variant="ghost" key={name} className={`tab${s.tab === i ? ' on' : ''}`} role="tab" aria-selected={s.tab === i} onClick={() => tab(i)}>{name}{!isUser && i === 2 && s.unread > 0 && <span className="badge">{s.unread}</span>}</Button>)}</div>
     <main key={`${s.role}-${s.tab}`}>
       {isUser && s.tab === 0 && <>
@@ -516,12 +630,12 @@ function Lime() {
       {isUser && s.tab === 1 && <>
         {!s.tasks.some(task => task.kind === 't') && <div className="empty">{t('No long-term tasks yet. Your provider adds them in the provider view.')}</div>}
         {s.tasks.filter(task => task.kind === 't').map(task => <div className="card" key={task.id}>
-          <span className="name">{task.name}</span><span className="pts">{task.pts}✱ {t('per hour')}</span>
+          <span className="name">{task.name}</span><span className="pts">{formatPoints(task.pts)}✱ {t('per 10 minutes')}</span>
           <span className="hint">{t(task.st === 'run' ? 'timer running' : 'start timer')}</span><span className="timer">{hms(task.st === 'run' ? (now - task.start) / 1000 : 0)}</span>
           <Button className={`btn${task.st === 'run' ? ' no' : ''}`} onClick={() => {
             if (task.st === 'run') {
-              const points = timerPoints(Date.now() - task.start, task.pts);
-              setS(prev => ({ ...prev, balance: prev.balance + points, tasks: prev.tasks.map(item => item.id === task.id ? { ...item, st: 'idle' } : item) }));
+              const { points, accruedPoints } = timerPoints(Date.now() - task.start, task.pts, task.accruedPoints);
+              setS(prev => ({ ...prev, balance: prev.balance + points, tasks: prev.tasks.map(item => item.id === task.id ? { ...item, st: 'idle', accruedPoints } : item) }));
               setMessage(`+${points}✱${t(' earned')}`);
             } else {
               const time = Date.now(); setNow(time); updateTask(task.id, { st: 'run', start: time });
@@ -553,12 +667,12 @@ function Lime() {
         </>)}
       {!isUser && s.tab < 2 && <>
         <div className="card" key={s.tab}><span className="name">{t(s.tab === 0 ? 'New quest' : 'New long-term task')}</span>
-          <div className="frm task-form"><input ref={tn} type="text" placeholder={t('Task')} aria-label={t('Task')} />
-            <input ref={tp} className="task-points" type="number" min="0" step="0.01" placeholder={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / hour', { currency })} aria-label={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / hour', { currency })} /></div>
+          <div className="frm task-form"><input ref={tn} type="text" placeholder={t(s.tab === 0 ? 'e.g. Make your bed' : 'e.g. Study')} aria-label={t('Task')} />
+            <input ref={tp} className="task-points" type="number" min="0" step="0.01" placeholder={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / 10 min', { currency })} aria-label={t(s.tab === 0 ? 'Price {currency}' : 'Price {currency} / 10 min', { currency })} /></div>
           <Button className="btn" onClick={addTask}>{t('Add task')}</Button>
         </div>
         {s.tasks.filter(task => task.kind === (s.tab === 0 ? 'q' : 't')).map(task => <div className="card" key={task.id}>
-          <div className="row"><span className="name">{task.name}</span><span className="pts">{money(pointsToEur(task.pts, s.rate))}{task.kind === 't' ? '/h' : ''}</span></div>
+          <div className="row"><span className="name">{task.name}</span><span className="pts">{money(pointsToEur(task.pts, s.rate))}{task.kind === 't' ? ` / ${t('per 10 minutes')}` : ''}</span></div>
           <span className="hint">{t(task.st === 'sent' ? 'photo waiting' : task.st === 'ok' ? 'approved, user can claim' : task.st === 'done' ? 'done' : task.st === 'run' ? 'timer running' : 'open')}</span>
           {task.st === 'sent' && <><img className="submitted-photo" src={task.photo} alt={t('Submitted photo')} /><div className="frm"><Button className="btn" onClick={() => updateTask(task.id, { st: 'ok' })}>{t('Approve')}</Button><Button className="btn no" onClick={() => updateTask(task.id, { st: 'open' })}>{t('Try again')}</Button></div></>}
           {task.st === 'done' && task.kind === 'q' && <Button className="btn no" onClick={() => updateTask(task.id, { st: 'open' })}>{t('Repeat quest')}</Button>}
@@ -574,76 +688,99 @@ function Lime() {
     <Button ref={gear} className="gear" variant="ghost" aria-label={t('Settings')} title={t('Settings')} onClick={() => { setSettings(true); setConfirm(false); }}><Settings size={28} /></Button>
     </>}
     {loaded && roleChosen && settings && <section className="settings-page" ref={settingsPage} tabIndex={-1} aria-label={t('Settings')}>
-      <header className="settings-header"><Button className="btn no" onClick={() => setSettings(false)}>{t('Back')}</Button><span className="name">{t('Settings')}</span></header>
-      <div className="card"><span className="name">{t('Language')}</span><select className="settings-select" aria-label={t('Language')} value={language} onChange={event => setS(prev => ({ ...prev, language: event.target.value as Language }))}>{languages.map(option => <option value={option} key={option}>{languageNames[option]}</option>)}</select></div>
-      <div className="card">
-        <span className="name">{t('Currency')}</span>
-        <select className="settings-select" aria-label={t('Currency')} value={currency} onChange={event => setS(prev => ({ ...prev, currency: event.target.value as Currency }))}>
-          {currencies.map(option => <option value={option} key={option} disabled={!currencyRates[option]}>{option} — {currencyName(language, option)}</option>)}
-        </select>
-        <span className="hint">{t('Amounts are stored in euros and converted using the latest available exchange rate.')}</span>
-        <span className="hint" role="status">{currencyRateStatus === 'loading' ? t('Loading exchange rates…') : currencyRateStatus === 'error' ? t('Could not load exchange rates. Euro remains available.') : currencyRateStatus === 'cached' ? t('Using saved exchange rates from {date}.', { date: formattedRateDate }) : t('Rates updated {date}', { date: formattedRateDate })}</span>
-        <Button className="btn no" disabled={ratesBusy} onClick={() => void refreshCurrencyRates()}>{ratesBusy ? t('Loading exchange rates…') : t('Refresh rates')}</Button>
-      </div>
-      <div className="card"><span className="name">{t('Theme')}</span><div className="frm">{themes.map(theme => <Button variant="ghost" className="sw" data-theme={theme} key={theme} aria-pressed={(s.theme ?? 'lime') === theme} onClick={() => setS(prev => ({ ...prev, theme }))}><span /><span /><span /><em>{theme[0]?.toUpperCase()}{theme.slice(1)}</em></Button>)}</div></div>
-      <div className="card">
-        <span className="name">{t('Device sharing')}</span>
-        <span className="hint">{t(syncStatus)}</span>
-        {!syncConfigured && <span className="hint">{t('Add your Supabase URL and publishable key to .env.local, then restart the app. Setup steps are in README.md.')}</span>}
-        {syncConfigured && !syncFamilyId && <>
-          <span className="hint">{t('Create a family on the device with your current data, then enter its code on another device.')}</span>
-          <Button className="btn" disabled={syncBusy} onClick={() => void createSharedFamily()}>{syncBusy ? t('Connecting…') : t('Create family code')}</Button>
-          <div className="frm device-join">
-            <input value={joinCode} onChange={event => { setJoinCode(event.target.value); setConfirmJoin(false); }} placeholder={t('Paste family code')} aria-label={t('Paste family code')} />
-            <Button className="btn" disabled={syncBusy || !joinCode.trim()} onClick={() => {
-              if (!confirmJoin) {
-                setSyncError('');
-                setConfirmJoin(true);
-              } else void joinSharedFamily();
-            }}>{confirmJoin ? t('Replace data & join') : t('Join family')}</Button>
+      <header className="settings-header"><Button className="btn no" onClick={() => setSettings(false)}>{t('Back')}</Button><h1 className="name">{t('Settings')}</h1></header>
+      <section className="settings-group" aria-labelledby="settings-preferences">
+        <h2 id="settings-preferences">{t('Preferences')}</h2>
+        <div className="settings-grid">
+          <div className="card"><span className="name">{t('Language')}</span><select className="settings-select" aria-label={t('Language')} value={language} onChange={event => setS(prev => ({ ...prev, language: event.target.value as Language }))}>{languages.map(option => <option value={option} key={option}>{languageNames[option]}</option>)}</select></div>
+          <div className="card">
+            <span className="name">{t('Currency')}</span>
+            <select className="settings-select" aria-label={t('Currency')} value={currency} onChange={event => setS(prev => ({ ...prev, currency: event.target.value as Currency }))}>
+              {currencies.map(option => <option value={option} key={option}>{option} — {currencyName(language, option)}</option>)}
+            </select>
+            <span className="hint">{t('Amounts are stored in euros and converted using the latest available exchange rate.')}</span>
+            <span className="hint" role="status">{currencyRateStatus === 'loading' ? t('Loading exchange rates…') : currencyRateStatus === 'error' ? t('Could not load exchange rates. Euro remains available.') : currencyRateStatus === 'cached' ? t('Using saved exchange rates from {date}.', { date: formattedRateDate }) : t('Rates updated {date}', { date: formattedRateDate })}</span>
+            <Button className="btn no" disabled={ratesBusy} onClick={() => void refreshCurrencyRates()}>{ratesBusy ? t('Loading exchange rates…') : t('Refresh rates')}</Button>
           </div>
-          {confirmJoin && <div className="frm device-actions"><span className="hint">{t('Joining replaces this device’s tasks, points and wishlist.')}</span><Button className="btn no" onClick={() => setConfirmJoin(false)}>{t('Cancel')}</Button></div>}
-        </>}
-        {syncConfigured && syncFamilyId && <>
-          <span className="hint">{t('Share this code only with people in your household.')}</span>
-          <div className="sharing-code">{syncCode || t('Code saved on this device')}</div>
-          {syncCode && <Button className="btn no" onClick={() => void copyInviteCode()}>{t('Copy family code')}</Button>}
-          {syncStatus !== 'Connected' && <Button className="btn" disabled={syncBusy} onClick={() => void reconnectFamily()}>{syncBusy ? t('Connecting…') : t('Reconnect')}</Button>}
-          <Button className="btn no" disabled={syncBusy} onClick={() => void disconnectFamily()}>{t('Disconnect this device')}</Button>
-        </>}
-        {syncConflict && <div className="card" role="alert">
-          <span className="hint">{t('Both devices changed shared data. Choose which version to keep; the other version will be replaced.')}</span>
-          <div className="frm device-actions">
-            <Button className="btn no" disabled={syncBusy} onClick={useRemoteFamilyData}>{t('Use other device’s data')}</Button>
-            <Button className="btn" disabled={syncBusy} onClick={() => void keepLocalFamilyData()}>{syncBusy ? t('Saving…') : t('Keep this device’s data')}</Button>
+          <div className="card settings-theme">
+            <span className="name">{t('Theme')}</span>
+            <div className="mode-options" role="group" aria-label={t('Theme')}>
+              <Button className="btn no mode-button" aria-pressed={themeMode === 'light'} onClick={() => setS(prev => ({ ...prev, themeMode: 'light' }))}><Sun size={20} aria-hidden="true" />{t('Light mode')}</Button>
+              <Button className="btn no mode-button" aria-pressed={themeMode === 'dark'} onClick={() => setS(prev => ({ ...prev, themeMode: 'dark' }))}><Moon size={20} aria-hidden="true" />{t('Dark mode')}</Button>
+            </div>
+            <span className="name">{t('Color theme')}</span>
+            <div className="frm">{themes.map(theme => <Button variant="ghost" className="sw" data-theme={theme} key={theme} aria-label={t(themeLabels[theme])} aria-pressed={(s.theme ?? 'lime') === theme} onClick={() => setS(prev => ({ ...prev, theme }))}><span /><span /><span /><em>{t(themeLabels[theme])}</em></Button>)}</div>
           </div>
-        </div>}
-        {syncError && <span className="hint" role="alert">{t(syncError)}</span>}
-      </div>
-      <div className="card">
-        <span className="name">{t('Backup and restore')}</span>
-        <span className="hint">{t('Save your tasks, points, wishlist and photos in a backup file.')}</span>
-        <Button className="btn" onClick={exportBackup}>{t('Download backup')}</Button>
-        <input ref={backupFile} type="file" accept=".json,application/json" hidden onChange={event => void importBackupFile(event)} />
-        <Button className="btn no" onClick={() => backupFile.current?.click()}>{t('Choose backup to restore')}</Button>
-        {restorePending && <div className="card">
-          <span className="hint">{t('Restoring replaces this device’s current data. Continue?')}</span>
-          <div className="frm device-actions"><Button className="btn no" onClick={() => setRestorePending(null)}>{t('Cancel')}</Button><Button className="btn" onClick={restoreBackup}>{t('Replace data')}</Button></div>
-        </div>}
-      </div>
-      <div className="card"><span className="name">{t('Notifications')}</span><span className="hint">{notification === 'granted' ? t('On for this device.') : notification === 'unsupported' ? t('Not available in this browser.') : notification === 'denied' ? t('Blocked. Allow them in your browser settings.') : t('Get a pop-up on this device when something is bought.')}</span>{notification === 'default' && <Button className="btn" onClick={async () => { try { const result = await Notification.requestPermission(); setNotification(result); setMessage(t(result === 'granted' ? 'Notifications on' : 'Notifications blocked')); } catch { setMessage(t('Not available here')); } }}>{t('Turn on')}</Button>}</div>
-      {!isUser && <div className="card"><span className="name">{t('Exchange rate')}</span><span className="hint">{t('1 point = {money}', { money: money(fixedRate) })}.</span></div>}
-      <div className="card">
-        <span className="name">{t('Start over')}</span>
-        <span className="hint">{t('Resets Lime data on this device. When device sharing is connected, the reset also applies across the family.')}</span>
-        {!confirm ? <Button className="btn no" onClick={() => setConfirm(true)}>{t('Reset app')}</Button> : <>
-          <span className="hint" role="alert">{t('This cannot be undone. Download a backup first if you may need this data.')}</span>
-          <div className="frm device-actions">
-            <Button className="btn no" onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
-            <Button className="btn" onClick={() => { setS({ ...defaultState(), role: s.role, theme: s.theme, language: s.language, currency: s.currency }); setConfirm(false); setSettings(false); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setMessage(t('App reset')); }}>{t('Delete everything')}</Button>
+        </div>
+      </section>
+      <section className="settings-group" aria-labelledby="settings-family">
+        <h2 id="settings-family">{t('Family & data')}</h2>
+        <div className="settings-grid">
+          <div className="card">
+            <span className="name">{t('Device sharing')}</span>
+            <span className="hint">{t(syncStatus)}</span>
+            {!syncConfigured && <span className="hint">{t('Add your Supabase URL and publishable key to .env.local, then restart the app. Setup steps are in README.md.')}</span>}
+            {syncConfigured && !syncFamilyId && <>
+              <span className="hint">{t('Create a family on the device with your current data, then enter its code on another device.')}</span>
+              <Button className="btn" disabled={syncBusy} onClick={() => void createSharedFamily()}>{syncBusy ? t('Connecting…') : t('Create family code')}</Button>
+              <div className="frm device-join">
+                <input value={joinCode} onChange={event => { setJoinCode(event.target.value); setConfirmJoin(false); }} placeholder={t('Paste family code')} aria-label={t('Paste family code')} />
+                <Button className="btn" disabled={syncBusy || !joinCode.trim()} onClick={() => {
+                  if (!confirmJoin) {
+                    setSyncError('');
+                    setConfirmJoin(true);
+                  } else void joinSharedFamily();
+                }}>{confirmJoin ? t('Replace data & join') : t('Join family')}</Button>
+              </div>
+              {confirmJoin && <div className="frm device-actions"><span className="hint">{t('Joining replaces this device’s tasks, points and wishlist.')}</span><Button className="btn no" onClick={() => setConfirmJoin(false)}>{t('Cancel')}</Button></div>}
+            </>}
+            {syncConfigured && syncFamilyId && <>
+              <span className="hint">{t('Share this code only with people in your household.')}</span>
+              <div className="sharing-code">{syncCode || t('Code saved on this device')}</div>
+              {syncCode && <Button className="btn no" onClick={() => void copyInviteCode()}>{t('Copy family code')}</Button>}
+              {syncStatus !== 'Connected' && <Button className="btn" disabled={syncBusy} onClick={() => void reconnectFamily()}>{syncBusy ? t('Connecting…') : t('Reconnect')}</Button>}
+              <Button className="btn no" disabled={syncBusy} onClick={() => void disconnectFamily()}>{t('Disconnect this device')}</Button>
+            </>}
+            {syncConflict && <div className="card" role="alert">
+              <span className="hint">{t('Both devices changed shared data. Choose which version to keep; the other version will be replaced.')}</span>
+              <div className="frm device-actions">
+                <Button className="btn no" disabled={syncBusy} onClick={useRemoteFamilyData}>{t('Use other device’s data')}</Button>
+                <Button className="btn" disabled={syncBusy} onClick={() => void keepLocalFamilyData()}>{syncBusy ? t('Saving…') : t('Keep this device’s data')}</Button>
+              </div>
+            </div>}
+            {syncError && <span className="hint" role="alert">{t(syncError)}</span>}
           </div>
-        </>}
-      </div>
+          <div className="card">
+            <span className="name">{t('Backup and restore')}</span>
+            <span className="hint">{t('Save your tasks, points, wishlist and photos in a backup file.')}</span>
+            <Button className="btn" onClick={exportBackup}>{t('Download backup')}</Button>
+            <input ref={backupFile} type="file" accept=".json,application/json" hidden onChange={event => void importBackupFile(event)} />
+            <Button className="btn no" onClick={() => backupFile.current?.click()}>{t('Choose backup to restore')}</Button>
+            {restorePending && <div className="card">
+              <span className="hint">{t('Restoring replaces this device’s current data. Continue?')}</span>
+              <div className="frm device-actions"><Button className="btn no" onClick={() => setRestorePending(null)}>{t('Cancel')}</Button><Button className="btn" onClick={restoreBackup}>{t('Replace data')}</Button></div>
+            </div>}
+          </div>
+        </div>
+      </section>
+      <section className="settings-group" aria-labelledby="settings-device">
+        <h2 id="settings-device">{t('Device')}</h2>
+        <div className="settings-grid">
+          <div className="card"><span className="name">{t('Notifications')}</span><span className="hint">{notification === 'granted' ? t('On for this device.') : notification === 'unsupported' ? t('Not available in this browser.') : notification === 'denied' ? t('Blocked. Allow them in your browser settings.') : t('Get a pop-up on this device when something is bought.')}</span>{notification === 'default' && <Button className="btn" onClick={async () => { try { const result = await Notification.requestPermission(); setNotification(result); setMessage(t(result === 'granted' ? 'Notifications on' : 'Notifications blocked')); } catch { setMessage(t('Not available here')); } }}>{t('Turn on')}</Button>}</div>
+          {!isUser && <div className="card"><span className="name">{t('Exchange rate')}</span><span className="hint">{t('1 point = {money}', { money: money(fixedRate) })}.</span></div>}
+          <div className="card settings-danger">
+            <span className="name">{t('Start over')}</span>
+            <span className="hint">{t('Resets Lime data on this device. When device sharing is connected, the reset also applies across the family.')}</span>
+            {!confirm ? <Button className="btn no" onClick={() => setConfirm(true)}>{t('Reset app')}</Button> : <>
+              <span className="hint" role="alert">{t('This cannot be undone. Download a backup first if you may need this data.')}</span>
+              <div className="frm device-actions">
+                <Button className="btn no" onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
+                <Button className="btn" onClick={() => { setS({ ...defaultState(), role: s.role, theme: s.theme, themeMode: s.themeMode, language: s.language, currency: s.currency, tutorialCompleted: s.tutorialCompleted }); setConfirm(false); setSettings(false); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setMessage(t('App reset')); }}>{t('Delete everything')}</Button>
+              </div>
+            </>}
+          </div>
+        </div>
+      </section>
     </section>}
     {message && <div className="toast" role="status">{message}</div>}
   </div></>;

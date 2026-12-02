@@ -1,5 +1,5 @@
 import { createClient, type RealtimeChannel } from '@supabase/supabase-js';
-import { LIME_FIXED_RATE, type DeviceState, type Task, type Wish } from './lime-shared';
+import { LIME_FIXED_RATE, migrateLegacyLongTermTaskRate, type DeviceState, type Task, type Wish } from './lime-shared';
 
 export type SharedState = Pick<DeviceState, 'rate' | 'balance' | 'tasks' | 'wish' | 'notes' | 'unread'>;
 export type FamilySnapshot = { state: SharedState; updatedAt: string };
@@ -27,6 +27,8 @@ const isTask = (value: unknown): value is Task =>
   (value.st === 'open' || value.st === 'ok' || value.st === 'done' || value.st === 'sent' || value.st === 'idle' || value.st === 'run') &&
   typeof value.start === 'number' &&
   Number.isFinite(value.start) &&
+  (value.rateUnit === undefined || value.rateUnit === 'per-10-minutes') &&
+  (value.accruedPoints === undefined || (typeof value.accruedPoints === 'number' && Number.isFinite(value.accruedPoints) && value.accruedPoints >= 0 && value.accruedPoints < 1)) &&
   value.start >= 0 &&
   (value.photo === undefined || typeof value.photo === 'string');
 
@@ -62,7 +64,7 @@ export const parseSharedState = (value: unknown): SharedState | null => {
   return {
     rate: value.rate,
     balance: value.balance,
-    tasks: value.tasks,
+    tasks: value.tasks.map(migrateLegacyLongTermTaskRate),
     wish: value.wish,
     notes: value.notes,
     unread: value.unread,

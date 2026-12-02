@@ -1,10 +1,11 @@
-const CACHE_NAME = 'lime-app-v3';
+const CACHE_NAME = 'lime-app-v5';
 const APP_BASE_URL = new URL('./', self.location.href);
 const APP_BASE_PATH = APP_BASE_URL.pathname;
 const APP_SHELL_URLS = [
   APP_BASE_URL.href,
   new URL('manifest.webmanifest', APP_BASE_URL).href,
   new URL('icons/lime.svg', APP_BASE_URL).href,
+  new URL('icons/lime-mark.png', APP_BASE_URL).href,
 ];
 
 self.addEventListener('install', event => {

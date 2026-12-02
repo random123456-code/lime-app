@@ -15,6 +15,8 @@ const isTask = (value: unknown): value is Task =>
   typeof value.start === 'number' &&
   Number.isFinite(value.start) &&
   value.start >= 0 &&
+  (value.rateUnit === undefined || value.rateUnit === 'per-10-minutes') &&
+  (value.accruedPoints === undefined || (typeof value.accruedPoints === 'number' && Number.isFinite(value.accruedPoints) && value.accruedPoints >= 0 && value.accruedPoints < 1)) &&
   (value.photo === undefined || typeof value.photo === 'string');
 
 const isWish = (value: unknown): value is Wish =>
@@ -50,8 +52,10 @@ const isDeviceState = (value: unknown): value is DeviceState =>
   Number.isSafeInteger(value.unread) &&
   value.unread >= 0 &&
   (value.theme === undefined || typeof value.theme === 'string') &&
+  (value.themeMode === undefined || value.themeMode === 'light' || value.themeMode === 'dark') &&
   (value.language === undefined || value.language === 'en' || value.language === 'de' || value.language === 'es' || value.language === 'fr') &&
-  (value.currency === undefined || value.currency === 'EUR' || value.currency === 'USD' || value.currency === 'GBP' || value.currency === 'CAD' || value.currency === 'AUD' || value.currency === 'CHF');
+  (value.currency === undefined || value.currency === 'EUR' || value.currency === 'USD' || value.currency === 'GBP' || value.currency === 'CAD' || value.currency === 'AUD' || value.currency === 'CHF') &&
+  (value.tutorialCompleted === undefined || typeof value.tutorialCompleted === 'boolean');
 
 export const serializeBackup = (state: DeviceState) => JSON.stringify({
   format: 'lime-app-backup',
