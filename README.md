@@ -2,7 +2,7 @@
 
 Lime saves data locally in the browser and can optionally sync a family between devices with Supabase.
 
-On a new device, choose a language and currency, then choose **User** or **Provider**. Lime shows a short guide to the selected role. The role is saved for the device and cannot be switched within the app; use separate devices for the two roles. Existing installations keep their saved role.
+On a new device, enter a display name (not a login), choose a language and currency (EUR is the default), then choose **User** or **Provider**. Names are shared with connected family devices. Lime shows a short guide to the selected role. The role is saved for the device and cannot be switched within the app; use separate devices for the two roles. Existing installations keep their saved role.
 
 ## Run it
 
@@ -36,7 +36,7 @@ When Lime is open and family sync is connected, the user device gets an alert wh
 
 ## Language and currency
 
-Choose English, German, Spanish, or French and EUR, USD, GBP, CAD, AUD, or CHF during first-run setup, or change them later in **Settings**. Theme choices include Lime, Strawberry, Blueberry, Lemon, Orange, and Grape in light and dark modes. Monetary values are stored in euros and converted for display and new price entries using the latest available rates from the Frankfurter API. Rates are cached on the device for offline use; the settings page shows the rate date.
+Choose English, German, Spanish, or French and EUR, USD, GBP, CAD, AUD, or CHF during first-run setup, or change them later in **Settings**. New devices default to EUR. Theme choices include Lime, Strawberry, Blueberry, Lemon, Orange, and Grape in light and dark modes. Monetary values are stored in euros and converted for display and new price entries using the latest available rates from the Frankfurter API. Rates are cached on the device for offline use; the settings page shows the rate date.
 
 ## Backup and restore
 

@@ -42,4 +42,6 @@ export type DeviceState = {
   language?: 'en' | 'de' | 'es' | 'fr';
   currency?: 'EUR' | 'USD' | 'GBP' | 'CAD' | 'AUD' | 'CHF';
   tutorialCompleted?: boolean;
+  userName?: string;
+  providerName?: string;
 };

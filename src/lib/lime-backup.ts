@@ -55,7 +55,9 @@ const isDeviceState = (value: unknown): value is DeviceState =>
   (value.themeMode === undefined || value.themeMode === 'light' || value.themeMode === 'dark') &&
   (value.language === undefined || value.language === 'en' || value.language === 'de' || value.language === 'es' || value.language === 'fr') &&
   (value.currency === undefined || value.currency === 'EUR' || value.currency === 'USD' || value.currency === 'GBP' || value.currency === 'CAD' || value.currency === 'AUD' || value.currency === 'CHF') &&
-  (value.tutorialCompleted === undefined || typeof value.tutorialCompleted === 'boolean');
+  (value.tutorialCompleted === undefined || typeof value.tutorialCompleted === 'boolean') &&
+  (value.userName === undefined || (typeof value.userName === 'string' && value.userName.length > 0 && value.userName.length <= 32 && value.userName.trim() === value.userName)) &&
+  (value.providerName === undefined || (typeof value.providerName === 'string' && value.providerName.length > 0 && value.providerName.length <= 32 && value.providerName.trim() === value.providerName));
 
 export const serializeBackup = (state: DeviceState) => JSON.stringify({
   format: 'lime-app-backup',

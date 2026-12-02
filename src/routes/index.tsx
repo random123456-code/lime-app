@@ -87,18 +87,14 @@ export const restoreState = (saved: Partial<State>): State => {
     themeMode: saved.themeMode === 'dark' ? 'dark' : 'light',
     language: languages.includes(saved.language as Language) ? saved.language : 'en',
     currency: currencies.includes(saved.currency as Currency) ? saved.currency : 'EUR',
+    userName: typeof saved.userName === 'string' && saved.userName.trim() ? saved.userName.trim().slice(0, 32) : undefined,
+    providerName: typeof saved.providerName === 'string' && saved.providerName.trim() ? saved.providerName.trim().slice(0, 32) : undefined,
   };
 };
 const browserPreferences = (): Pick<State, 'language' | 'currency'> => {
   const parts = (typeof navigator === 'undefined' ? 'en-US' : navigator.language || 'en-US').split(/[-_]/);
   const language = languages.includes(parts[0] as Language) ? parts[0] as Language : 'en';
-  const region = (parts[1] ?? '').toUpperCase();
-  const currency: Currency = region === 'US' ? 'USD'
-    : region === 'GB' ? 'GBP'
-      : region === 'CA' ? 'CAD'
-        : region === 'AU' ? 'AUD'
-          : region === 'CH' ? 'CHF' : 'EUR';
-  return { language, currency };
+  return { language, currency: 'EUR' };
 };
 export const pointsCost = (price: number, rate: number) => Math.ceil(price / rate);
 export const pointsToEur = (points: number, rate: number) => points * rate;
@@ -121,6 +117,7 @@ function Lime() {
   const [loaded, setLoaded] = useState(false);
   const [roleChosen, setRoleChosen] = useState(false);
   const [setupStep, setSetupStep] = useState<'preferences' | 'role'>('preferences');
+  const [setupUsername, setSetupUsername] = useState('');
   const [tutorialStep, setTutorialStep] = useState(0);
   const [open, setOpen] = useState<number | null>(null);
   const [prod, setProd] = useState<number | null>(null);
@@ -435,15 +432,29 @@ function Lime() {
     setMessage(t('Backup restored'));
   };
   const chooseRole = (role: State['role']) => {
+    const username = setupUsername.trim();
+    if (!username) {
+      setSetupStep('preferences');
+      setMessage(t('Enter your username'));
+      return;
+    }
     setTutorialStep(0);
-    setS(current => ({ ...current, role, tab: 0 }));
+    setS(current => ({
+      ...current,
+      role,
+      tab: 0,
+      ...(role === 'user' ? { userName: username } : { providerName: username }),
+    }));
     setRoleChosen(true);
   };
   const finishTutorial = () => setS(current => ({ ...current, tutorialCompleted: true }));
   const buy = (wish: Wish) => {
     const cost = pointsCost(wish.eur, s.rate); if (wish.bought || s.balance < cost) return;
     const price = money(wish.eur);
-    setS(prev => ({ ...prev, balance: prev.balance - cost, wish: prev.wish.map(w => w.id === wish.id ? { ...w, bought: true } : w), notes: [...prev.notes, { t: t('Your user bought “{name}” for {price}', { name: wish.name, price }), d: new Date().toLocaleString(localeFor[language]) }], unread: prev.unread + 1 })); setProd(null); setMessage(t('Purchase request saved.'));
+    const note = s.userName
+      ? t('{username} bought “{name}” for {price}', { username: s.userName, name: wish.name, price })
+      : t('Your user bought “{name}” for {price}', { name: wish.name, price });
+    setS(prev => ({ ...prev, balance: prev.balance - cost, wish: prev.wish.map(w => w.id === wish.id ? { ...w, bought: true } : w), notes: [...prev.notes, { t: note, d: new Date().toLocaleString(localeFor[language]) }], unread: prev.unread + 1 })); setProd(null); setMessage(t('Purchase request saved.'));
   };
   const watchFamily = (familyId: string) => {
     if (syncChannel.current && supabase) void supabase.removeChannel(syncChannel.current);
@@ -489,7 +500,6 @@ function Lime() {
     setSyncError('');
     try {
       const result = await joinCloudFamily(code);
-      skipSyncWrite.current = true;
       setS(current => mergeSharedState(current, result.state));
       saveFamilyLocally(result.familyId, code, { state: result.state, updatedAt: result.updatedAt });
       setConfirmJoin(false);
@@ -603,6 +613,8 @@ function Lime() {
     }
   };
   const isUser = s.role === 'user', names = isUser ? [t('Quests'), t('Long term'), t('Balance')] : [t('Quests'), t('Long term'), t('Alerts')];
+  const ownDisplayName = isUser ? s.userName : s.providerName;
+  const familyDisplayName = isUser ? s.providerName : s.userName;
   const currentTutorial = tutorialSlides[s.role][tutorialStep];
   const currentTutorialVisual = tutorialVisuals[currentTutorial.visual];
   const lastTutorialStep = tutorialStep === tutorialSlides[s.role].length - 1;
@@ -613,10 +625,20 @@ function Lime() {
   return <><style>{limeCSS}</style><div id="app" data-theme={s.theme && themes.includes(s.theme) ? s.theme : 'lime'} data-mode={themeMode} data-tab={s.tab} aria-label="Lime">
     {loaded && !roleChosen && setupStep === 'preferences' && <main className="role-setup" aria-labelledby="role-title">
       <h1 id="role-title">{t('Welcome to Lime')}</h1>
-      <p>{t('Choose your language and currency.')}</p>
+      <p>{t('Enter your username, then choose your language and currency.')}</p>
+      <label className="setup-field"><span>{t('Username')}</span><input value={setupUsername} onChange={event => setSetupUsername(event.target.value)} maxLength={32} autoComplete="nickname" autoCapitalize="words" aria-label={t('Username')} /></label>
+      <span className="hint">{t('This display name is shared with your connected family.')}</span>
       <label className="setup-field"><span>{t('Language')}</span><select className="settings-select" aria-label={t('Language')} value={language} onChange={event => setS(prev => ({ ...prev, language: event.target.value as Language }))}>{languages.map(option => <option value={option} key={option}>{languageNames[option]}</option>)}</select></label>
       <label className="setup-field"><span>{t('Currency')}</span><select className="settings-select" aria-label={t('Currency')} value={currency} onChange={event => setS(prev => ({ ...prev, currency: event.target.value as Currency }))}>{currencies.map(option => <option value={option} key={option}>{option} — {currencyName(language, option)}</option>)}</select></label>
-      <Button className="btn role-choice" onClick={() => setSetupStep('role')}>{t('Next')}</Button>
+      <Button className="btn role-choice" onClick={() => {
+        const username = setupUsername.trim();
+        if (!username) {
+          setMessage(t('Enter your username'));
+          return;
+        }
+        setSetupUsername(username);
+        setSetupStep('role');
+      }}>{t('Next')}</Button>
     </main>}
     {loaded && !roleChosen && setupStep === 'role' && <main className="role-setup" aria-labelledby="role-title">
       <h1 id="role-title">{t('Choose your role')}</h1>
@@ -651,7 +673,11 @@ function Lime() {
       </div>
     </main>}
     {loaded && roleChosen && s.tutorialCompleted && !settings && <>
-    <div className="top"><div className="top-brand"><img className="top-logo" src={`${import.meta.env.BASE_URL}icons/lime-mark.png`} alt="Lime logo" /><span>{t(isUser ? 'User view' : 'Provider view')}</span></div>{isUser && <div className="top-right"><Button className="chip" aria-label={t('Balance: {balance} points', { balance: s.balance })} onClick={() => tab(2)}>{s.balance}✱</Button></div>}</div>
+    <div className="top"><div className="top-brand"><img className="top-logo" src={`${import.meta.env.BASE_URL}icons/lime-mark.png`} alt="Lime logo" /><div className="top-brand-label">
+      <span>{t(isUser ? 'User view' : 'Provider view')}</span>
+      {ownDisplayName && <span className="hint">{t('Name: {name}', { name: ownDisplayName })}</span>}
+      {familyDisplayName && <span className="hint">{t(isUser ? 'Provider: {name}' : 'User: {name}', { name: familyDisplayName })}</span>}
+    </div></div>{isUser && <div className="top-right"><Button className="chip" aria-label={t('Balance: {balance} points', { balance: s.balance })} onClick={() => tab(2)}>{s.balance}✱</Button></div>}</div>
     <div className="tabs" role="tablist" aria-label={t('Views')}>{names.map((name, i) => <Button variant="ghost" key={name} className={`tab${s.tab === i ? ' on' : ''}`} role="tab" aria-selected={s.tab === i} onClick={() => tab(i)}>{name}{!isUser && i === 2 && s.unread > 0 && <span className="badge">{s.unread}</span>}</Button>)}</div>
     <main key={`${s.role}-${s.tab}`}>
       {isUser && s.tab === 0 && <>
@@ -825,7 +851,7 @@ function Lime() {
               <span className="hint" role="alert">{t('This cannot be undone. Download a backup first if you may need this data.')}</span>
               <div className="frm device-actions">
                 <Button className="btn no" onClick={() => setConfirm(false)}>{t('Cancel')}</Button>
-                <Button className="btn" onClick={() => { setS({ ...defaultState(), role: s.role, theme: s.theme, themeMode: s.themeMode, language: s.language, currency: s.currency, tutorialCompleted: s.tutorialCompleted }); setConfirm(false); setSettings(false); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setMessage(t('App reset')); }}>{t('Delete everything')}</Button>
+                <Button className="btn" onClick={() => { setS({ ...defaultState(), role: s.role, theme: s.theme, themeMode: s.themeMode, language: s.language, currency: s.currency, tutorialCompleted: s.tutorialCompleted, userName: s.userName, providerName: s.providerName }); setConfirm(false); setSettings(false); setOpen(null); setProd(null); setDraft(''); setWdraft(''); setMessage(t('App reset')); }}>{t('Delete everything')}</Button>
               </div>
             </>}
           </div>

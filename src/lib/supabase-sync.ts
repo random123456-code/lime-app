@@ -1,7 +1,7 @@
 import { createClient, type RealtimeChannel } from '@supabase/supabase-js';
 import { LIME_FIXED_RATE, migrateLegacyLongTermTaskRate, type DeviceState, type Task, type Wish } from './lime-shared';
 
-export type SharedState = Pick<DeviceState, 'rate' | 'balance' | 'tasks' | 'wish' | 'notes' | 'unread'>;
+export type SharedState = Pick<DeviceState, 'rate' | 'balance' | 'tasks' | 'wish' | 'notes' | 'unread' | 'userName' | 'providerName'>;
 export type FamilySnapshot = { state: SharedState; updatedAt: string };
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim();
@@ -15,6 +15,9 @@ export const syncConfigured = Boolean(supabase);
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isDisplayName = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= 32 && value.trim() === value;
 
 const isTask = (value: unknown): value is Task =>
   isRecord(value) &&
@@ -58,7 +61,9 @@ export const parseSharedState = (value: unknown): SharedState | null => {
     !value.notes.every(note => isRecord(note) && typeof note.t === 'string' && typeof note.d === 'string') ||
     typeof value.unread !== 'number' ||
     !Number.isSafeInteger(value.unread) ||
-    value.unread < 0
+    value.unread < 0 ||
+    (value.userName !== undefined && !isDisplayName(value.userName)) ||
+    (value.providerName !== undefined && !isDisplayName(value.providerName))
   ) return null;
 
   return {
@@ -68,6 +73,8 @@ export const parseSharedState = (value: unknown): SharedState | null => {
     wish: value.wish,
     notes: value.notes,
     unread: value.unread,
+    ...(isDisplayName(value.userName) ? { userName: value.userName } : {}),
+    ...(isDisplayName(value.providerName) ? { providerName: value.providerName } : {}),
   };
 };
 
@@ -78,11 +85,15 @@ export const sharedState = (state: DeviceState): SharedState => ({
   wish: state.wish,
   notes: state.notes,
   unread: state.unread,
+  ...(state.userName ? { userName: state.userName } : {}),
+  ...(state.providerName ? { providerName: state.providerName } : {}),
 });
 
 export const mergeSharedState = (state: DeviceState, remote: SharedState): DeviceState => ({
   ...state,
   ...remote,
+  userName: remote.userName ?? state.userName,
+  providerName: remote.providerName ?? state.providerName,
 });
 
 export const ensureAnonymousSession = async () => {

@@ -101,7 +101,10 @@ button:focus-visible, input:focus-visible, a:focus-visible {
   background: var(--card);
   border-bottom: 2px solid var(--ink);
 }
-.top-brand > span { min-width: 0; }
+.top-brand-label { display: flex; min-width: 0; flex-direction: column; }
+.top-brand-label > span { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.top-brand-label > span:first-child { font-size: 20px; }
+.top-brand-label .hint { font-size: 14px; line-height: 1.05; }
 .top button {
   min-width: 44px;
   min-height: 44px;
