@@ -4,3 +4,8 @@ __pycache__/
 src/routes/Untitled-1.json
 .env.local
 .env.*.local
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.plugins.json

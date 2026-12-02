@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lime</string>
+    <string name="title_activity_main">Lime</string>
+    <string name="package_name">com.random123456code.lime</string>
+    <string name="custom_url_scheme">com.random123456code.lime</string>
+</resources>

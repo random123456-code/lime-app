@@ -42,6 +42,18 @@ Use **Settings → Backup and restore** to download a JSON backup or restore one
 
 Deploy the app to an HTTPS host, then open it in a supported mobile browser and choose **Add to Home Screen** or **Install app**. Open it once while online to cache the app shell for later offline launches.
 
+## Build a test APK
+
+The Android app bundles Lime locally, so it can open without loading the website. Family sync still needs an internet connection.
+
+1. Push the project, including `.github/workflows/build-android.yml`, to the repository's `main` branch.
+2. On GitHub, open the repository's **Actions** tab and select **Build Android APK**.
+3. Choose **Run workflow**, leave the branch set to `main`, and start the workflow.
+4. When it finishes successfully, open the completed run and download **lime-debug-apk** under **Artifacts**.
+5. Extract the downloaded ZIP on your Android phone and tap `app-debug.apk`. If Android asks, allow installs from that browser or file manager, then install Lime.
+
+This debug APK is intended for testing, not publishing to the Play Store. GitHub keeps the artifact for seven days. Installing a newer test APK over an existing one should preserve the app's local data; uninstalling the app removes data stored only on that device. APK files cannot be installed on iPhones.
+
 ## Deploy with GitHub Pages
 
 The included [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) workflow builds Lime and deploys it to GitHub Pages whenever you push to the `main` branch.
